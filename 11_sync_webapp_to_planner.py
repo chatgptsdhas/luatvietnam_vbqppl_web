@@ -301,7 +301,7 @@ def update_record_with_planner_info(record: dict, task_result: dict) -> dict:
         "Planner Task ID": task_result["task_id"],
         "Planner Plan ID": get_required_env("PLANNER_PLAN_ID"),
         "Planner Bucket ID": get_required_env("PLANNER_BUCKET_ID_PHAP_CHE"),
-        "Planner Bucket Name": "Pháp chế",
+        "Planner Bucket Name": get_optional_env("PLANNER_BUCKET_NAME", "Pháp chế"),
         "Planner Task URL": task_result.get("planner_web_url", ""),
         "Planner Sync Status": "Đã tạo task Planner",
         "Planner Last Sync": now_text(),
@@ -463,7 +463,12 @@ def sync_single_webapp_record_to_planner(
     except Exception as exc:
         rollback_result = None
         if task_result.get("ok") and task_result.get("task_id"):
-            rollback_result = delete_planner_task(task_result["task_id"])
+            rollback_result = {
+                "attempted": False,
+                "task_id": task_result["task_id"],
+                "reason": "WRITEBACK_UNCONFIRMED",
+                "message": "TASK_PRESERVED_FOR_RECONCILIATION",
+            }
         summary = {
             "ok": False,
             "dry_run": False,
@@ -566,7 +571,12 @@ def sync_webapp_to_planner(
         except Exception as exc:
             rollback_result = None
             if task_result.get("ok") and task_result.get("task_id"):
-                rollback_result = delete_planner_task(task_result["task_id"])
+                rollback_result = {
+                    "attempted": False,
+                    "task_id": task_result["task_id"],
+                    "reason": "WRITEBACK_UNCONFIRMED",
+                    "message": "TASK_PRESERVED_FOR_RECONCILIATION",
+                }
             failed_records.append(
                 {
                     "row_number": row_number,
