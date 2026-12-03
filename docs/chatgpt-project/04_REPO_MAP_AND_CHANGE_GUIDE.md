@@ -13,7 +13,7 @@ Tài liệu này giúp ChatGPT và người phát triển xác định đúng fi
 | Xử lý văn bản theo lô | `08_process_field_documents_batch.py` | Chuẩn hóa, kiểm tra và gửi dữ liệu vào Apps Script |
 | Kiểm tra kết quả | `09_validate_pipeline_result.py` | Validate đầu ra pipeline |
 | Tạo task từ bản ghi | `10_create_planner_task_from_webapp.py` | Chuyển record thành Planner Task |
-| Web App → Planner | `11_sync_webapp_to_planner.py` | Đọc Sheet qua API, lọc điều kiện và tạo/xóa task |
+| Web App → Planner | `11_sync_webapp_to_planner.py` | Tạo Task từ VBQPPL, xác minh ghi trả và đánh dấu đồng bộ |
 | Planner → Web App | `12_sync_planner_to_webapp.py` | Ghi trạng thái Planner ngược về hệ thống |
 | Báo cáo Planner | `13_generate_planner_reports.py` | Tổng hợp báo cáo |
 | Escalation | `14_notify_planner_escalation.py` | Cảnh báo nhiệm vụ |
@@ -57,6 +57,18 @@ Tài liệu này giúp ChatGPT và người phát triển xác định đúng fi
 6. `11_sync_webapp_to_planner.py`
 7. `10_create_planner_task_from_webapp.py`
 8. `ms_planner.py`
+
+### Đối soát dấu xác nhận Planner
+
+Khi kết quả đồng bộ có `SYNC_MARKER_UNCONFIRMED`, dùng `task_id` trong `failed_items` để kiểm tra rồi bổ sung dấu xác nhận.
+
+```powershell
+$taskId = 'ID-trong-failed_items'
+py 11_sync_webapp_to_planner.py --reconcile-task-id $taskId --dry-run
+py 11_sync_webapp_to_planner.py --reconcile-task-id $taskId
+```
+
+Lệnh yêu cầu đúng một bản ghi trong sheet VBQPPL chính thức lưu Task ID. Task phải thuộc đúng plan và bucket VBQPPL đang cấu hình, và bucket thực tế không được là Pháp chế. Kết quả `already_marked` xác nhận dấu đã có. Với `WRITEBACK_UNCONFIRMED`, kiểm tra liên kết trong Sheet trước khi đối soát lại. Lệnh đối soát chỉ có thể cập nhật Description của Task được chỉ định.
 
 ### Lỗi đồng bộ ngược
 
