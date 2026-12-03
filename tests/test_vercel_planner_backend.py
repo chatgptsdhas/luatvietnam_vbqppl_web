@@ -8,7 +8,9 @@ import sys
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
+
+import requests
 
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -71,9 +73,11 @@ class LocalPlannerIdempotencyTests(unittest.TestCase):
             "next_response_due": "01/08/2026",
             "reused_existing": False,
         }
-        with patch.object(sync, "get_records", return_value=[row]), patch.object(
+        with patch.object(sync, "get_records", side_effect=[[row], [record("new-task-id")]]), patch.object(
             sync, "create_planner_task_from_record", return_value=task
-        ), patch.object(sync, "update_record_with_planner_info", return_value={"ok": True}) as update:
+        ), patch.object(sync, "update_record_with_planner_info", return_value={"ok": True}) as update, patch.object(
+            sync, "mark_vbqppl_sync_confirmed", return_value="marked"
+        ):
             result = sync.sync_single_webapp_record_to_planner(row_number=187)
 
         self.assertTrue(result["ok"])
@@ -92,18 +96,19 @@ class LocalPlannerIdempotencyTests(unittest.TestCase):
             "next_response_due": "01/08/2026",
             "reused_existing": False,
         }
-        with patch.object(sync, "get_records", return_value=[row]), patch.object(
+        with patch.object(sync, "get_records", side_effect=[[row], [record("new-task-id")], [record("new-task-id")]]), patch.object(
             sync, "create_planner_task_from_record", return_value=task
-        ) as create, patch.object(sync, "update_record_with_planner_info", return_value={"ok": True}):
+        ) as create, patch.object(sync, "update_record_with_planner_info", return_value={"ok": True}), patch.object(
+            sync, "mark_vbqppl_sync_confirmed", return_value="marked"
+        ) as mark:
             first = sync.sync_single_webapp_record_to_planner(row_number=187)
-            row["Planner Task ID"] = "new-task-id"
-            row["Planner Sync Status"] = sync.CREATED_SYNC_STATUS
             second = sync.sync_single_webapp_record_to_planner(row_number=187)
 
         self.assertEqual(1, first["created_tasks"])
         self.assertEqual(0, second["created_tasks"])
         self.assertEqual("has_planner_task_id", second["skip_reason"])
         self.assertEqual(1, create.call_count)
+        mark.assert_called_once_with("new-task-id")
 
     @patch.dict(os.environ, ENV, clear=False)
     def test_title_only_match_requires_reconciliation_without_sheet_writeback(self):
@@ -218,7 +223,7 @@ class GraphRecoveryIdempotencyTests(unittest.TestCase):
             with self.subTest(mode=mode), patch.object(sync, "get_records", return_value=[row]), patch.object(
                 sync, "create_planner_task_from_record", wraps=ms_planner.create_planner_task_from_record
             ), patch.object(sync, "update_record_with_planner_info") as writeback, patch.object(
-                sync, "delete_planner_task"
+                sync, "delete_planner_task", create=True
             ) as delete:
                 result = self.run_sync(mode)
                 self.assertFalse(result["ok"])
@@ -250,7 +255,7 @@ class GraphRecoveryIdempotencyTests(unittest.TestCase):
                     with patch.object(sync, "get_records", return_value=[row]), patch.object(
                         sync, "create_planner_task_from_record", wraps=ms_planner.create_planner_task_from_record
                     ), patch.object(sync, "update_record_with_planner_info", side_effect=error) as writeback, patch.object(
-                        sync, "delete_planner_task"
+                        sync, "delete_planner_task", create=True
                     ) as delete:
                         first = self.run_sync(mode)
                         self.assertFalse(first["ok"])
@@ -273,6 +278,208 @@ class GraphRecoveryIdempotencyTests(unittest.TestCase):
                         delete.assert_not_called()
                         for mutation in self.mutations.values():
                             mutation.assert_not_called()
+
+
+@patch.dict(os.environ, ENV, clear=False)
+class SyncConfirmationTests(unittest.TestCase):
+    def setUp(self):
+        stack = self.enterContext(ExitStack())
+        self.row = record()
+        self.confirmed = record("new-task-id")
+        self.post = stack.enter_context(patch.object(sync, "webapp_post"))
+        self.create = stack.enter_context(patch.object(sync, "create_planner_task_from_record", return_value={
+            "ok": True, "task_id": "new-task-id", "next_response_due": "01/08/2026",
+        }))
+        self.mark = stack.enter_context(patch.object(sync, "mark_vbqppl_sync_confirmed", return_value="marked"))
+        self.delete = stack.enter_context(patch.object(ms_planner, "delete_planner_task"))
+
+    def test_both_flows_read_official_sheet_after_write_and_before_marking(self):
+        for mode in ("single", "batch"):
+            with self.subTest(mode=mode):
+                calls = Mock()
+                for name in ("post", "create", "mark"):
+                    mock = getattr(self, name)
+                    mock.reset_mock()
+                    calls.attach_mock(mock, name)
+                self.post.side_effect = [{"ok": True, "data": [self.row]}, {"ok": True}, {"ok": True, "data": [self.confirmed]}]
+                result = GraphRecoveryIdempotencyTests.run_sync(mode)
+                self.assertTrue(result["ok"])
+                self.assertEqual("marked", result["created_items"][0]["sync_marker"])
+                writeback = self.post.call_args_list[1].args[1]
+                self.assertEqual(187, writeback["row_number"])
+                self.assertEqual("new-task-id", writeback["updates"]["Planner Task ID"])
+                self.assertEqual([
+                    call.post("get_all_records", {}), call.create(self.row),
+                    call.post("update_vbqppl_record", writeback), call.post("get_all_records", {}),
+                    call.mark("new-task-id"),
+                ], calls.mock_calls)
+
+    def test_http_success_without_exact_sheet_binding_does_not_mark(self):
+        for reread in (
+            {"data": [self.row]},
+            {"data": [record("different-task-id")]},
+            {"data": [record("new-task-id ")]},
+            {"data": [{**self.confirmed, "_rowNumber": 188}]},
+            {"data": [{**self.confirmed, "Số hiệu": "different-document"}]},
+            {"data": [self.confirmed, {**self.confirmed, "_rowNumber": 188}]},
+            {"data": [record("new-task-id", sync.DELETED_SYNC_STATUS)]},
+            TimeoutError("read timed out"),
+        ):
+            with self.subTest(reread=reread):
+                self.post.side_effect = [{"data": [self.row]}, {"ok": True}, reread]
+                result = sync.sync_webapp_to_planner()
+                self.assertFalse(result["ok"])
+                failure = result["failed_items"][0]
+                self.assertEqual("WRITEBACK_UNCONFIRMED", failure["message"])
+                self.assertEqual("new-task-id", failure["task_id"])
+        self.mark.assert_not_called()
+        self.delete.assert_not_called()
+
+    def test_lost_write_response_can_be_confirmed_by_readback(self):
+        self.post.side_effect = [{"data": [self.row]}, TimeoutError(), {"data": [self.confirmed]}]
+        result = sync.sync_single_webapp_record_to_planner(row_number=187)
+        self.assertTrue(result["ok"])
+        self.mark.assert_called_once_with("new-task-id")
+
+    def test_marker_failure_is_reported_by_id_and_can_be_reconciled_without_recreation(self):
+        for mode in ("single", "batch"):
+            with self.subTest(mode=mode):
+                self.create.reset_mock()
+                self.mark.reset_mock()
+                self.post.reset_mock()
+                self.post.side_effect = [
+                    {"data": [self.row]}, {"ok": True}, {"data": [self.confirmed]},
+                    {"data": [self.confirmed]}, {"data": [self.confirmed]},
+                ]
+                self.mark.side_effect = [requests.Timeout(), "marked"]
+                first = GraphRecoveryIdempotencyTests.run_sync(mode)
+                self.assertFalse(first["ok"])
+                self.assertEqual(1, first["created_tasks"])
+                failure = first["failed_items"][0]
+                self.assertEqual("new-task-id", failure["task_id"])
+                self.assertEqual("SYNC_MARKER_UNCONFIRMED", failure["message"])
+                self.assertTrue(failure["writeback_confirmed"])
+
+                retry = GraphRecoveryIdempotencyTests.run_sync(mode)
+                self.assertEqual(0, retry["created_tasks"])
+                repair = sync.reconcile_vbqppl_sync_marker("new-task-id")
+                self.assertTrue(repair["ok"])
+                self.assertEqual("marked", repair["sync_marker"])
+                self.create.assert_called_once_with(self.row)
+                self.assertEqual([call("new-task-id"), call("new-task-id", dry_run=False)], self.mark.call_args_list)
+                self.assertEqual(["get_all_records", "update_vbqppl_record"] + ["get_all_records"] * 3,
+                                 [invocation.args[0] for invocation in self.post.call_args_list])
+        self.delete.assert_not_called()
+
+    def test_reconcile_requires_unique_existing_sheet_binding(self):
+        for rows in (
+            [self.row],
+            [self.confirmed, {**self.confirmed, "_rowNumber": 188}],
+            [{**self.confirmed, "Planner Bucket ID": "historical-bucket"}],
+        ):
+            with self.subTest(rows=rows):
+                self.post.return_value = {"data": rows}
+                result = sync.reconcile_vbqppl_sync_marker("new-task-id")
+                self.assertFalse(result["ok"])
+                self.assertEqual("WRITEBACK_UNCONFIRMED", result["message"])
+        self.create.assert_not_called()
+        self.mark.assert_not_called()
+
+    def test_batch_continues_after_one_marker_fails(self):
+        second = {**self.row, "_rowNumber": 188, "Số hiệu": "297/2026/NĐ-CP"}
+        second_confirmed = {**second, "Planner Task ID": "second-task-id"}
+        self.post.side_effect = [
+            {"data": [self.row, second]},
+            {"ok": True}, {"data": [self.confirmed, second]},
+            {"ok": True}, {"data": [self.confirmed, second_confirmed]},
+        ]
+        first_task = self.create.return_value
+        self.create.side_effect = [first_task, {**first_task, "task_id": "second-task-id"}]
+        self.mark.side_effect = [requests.Timeout(), "marked"]
+        result = sync.sync_webapp_to_planner(limit=2)
+        self.assertFalse(result["ok"])
+        self.assertEqual(2, result["created_tasks"])
+        self.assertEqual(["new-task-id"], [item["task_id"] for item in result["failed_items"]])
+        self.assertEqual("marked", result["created_items"][1]["sync_marker"])
+        self.delete.assert_not_called()
+
+
+@patch.dict(os.environ, ENV, clear=False)
+class PlannerDescriptionMarkerTests(unittest.TestCase):
+    task_id = "new-task-id"
+    marker = "HAS_VBQPPL_SYNC_CONFIRMED_TASK_ID=new-task-id"
+
+    def setUp(self):
+        self.enterContext(patch.object(ms_planner, "get_token", return_value="delegated-token"))
+        self.graph = self.enterContext(patch.object(ms_planner, "graph_request", side_effect=self.request))
+        self.task = {"id": self.task_id, "planId": "plan-id", "bucketId": "bucket-id", "assignments": {"user-id": {}}}
+        self.bucket = {"id": "bucket-id", "planId": "plan-id", "name": "H.A.S – THEO DÕI VÀ THỰC THI VBQPPL"}
+        self.details = {"@odata.etag": 'W/"details-v1"', "description": "  Nội dung\r\nDòng thứ hai  ",
+                        "checklist": {"item": {"isChecked": True}}, "references": {"link": {}}, "previewType": "checklist"}
+        self.conflict_status = None
+
+    def request(self, _token, method, path, *, body=None, headers=None):
+        if (method, path) == ("GET", f"/planner/tasks/{self.task_id}"):
+            return self.task.copy()
+        if (method, path) == ("GET", "/planner/buckets/bucket-id"):
+            return self.bucket.copy()
+        if (method, path) == ("GET", f"/planner/tasks/{self.task_id}/details"):
+            return self.details.copy()
+        if (method, path) == ("PATCH", f"/planner/tasks/{self.task_id}/details"):
+            if self.conflict_status:
+                response = requests.Response()
+                response.status_code = self.conflict_status
+                self.conflict_status = None
+                self.details.update(description="Đã chỉnh sửa đồng thời\n", **{"@odata.etag": 'W/"details-v2"'})
+                raise requests.HTTPError(response=response)
+            self.details.update(body)
+            return None
+        self.fail(f"Unexpected Graph request: {method} {path}")
+
+    def patches(self):
+        return [invocation for invocation in self.graph.call_args_list if invocation.args[1] == "PATCH"]
+
+    def test_description_only_patch_preserves_text_and_is_idempotent(self):
+        expected = self.details["description"] + "\n" + self.marker
+        self.assertEqual("marked", ms_planner.mark_vbqppl_sync_confirmed(self.task_id))
+        self.assertEqual("already_marked", ms_planner.mark_vbqppl_sync_confirmed(self.task_id))
+        self.assertEqual([
+            call("delegated-token", "PATCH", f"/planner/tasks/{self.task_id}/details",
+                 body={"description": expected}, headers={"If-Match": 'W/"details-v1"'}),
+        ], self.patches())
+
+    def test_etag_conflict_rereads_latest_description_before_retry(self):
+        for status in (409, 412):
+            with self.subTest(status=status):
+                self.graph.reset_mock()
+                self.details.update(description="Ban đầu", **{"@odata.etag": 'W/"details-v1"'})
+                self.conflict_status = status
+                self.assertEqual("marked", ms_planner.mark_vbqppl_sync_confirmed(self.task_id))
+                first, second = self.patches()
+                self.assertEqual({'If-Match': 'W/"details-v1"'}, first.kwargs["headers"])
+                self.assertEqual({'If-Match': 'W/"details-v2"'}, second.kwargs["headers"])
+                self.assertEqual({"description": "Đã chỉnh sửa đồng thời\n" + self.marker}, second.kwargs["body"])
+
+    def test_outside_plan_or_bucket_and_historical_bucket_never_patch(self):
+        for task_changes, bucket_name, error in (
+            ({"planId": "other-plan"}, self.bucket["name"], "TASK_OUTSIDE_CONFIGURED_VBQPPL_BUCKET"),
+            ({"bucketId": "historical-bucket"}, self.bucket["name"], "TASK_OUTSIDE_CONFIGURED_VBQPPL_BUCKET"),
+            ({}, "  PHÁP  CHẾ  ", "HISTORICAL_PHAP_CHE_BUCKET"),
+        ):
+            with self.subTest(error=error), patch.dict(self.task, task_changes), patch.dict(self.bucket, name=bucket_name):
+                with self.assertRaisesRegex(ValueError, error):
+                    ms_planner.mark_vbqppl_sync_confirmed(self.task_id)
+        self.assertEqual([], self.patches())
+
+    def test_bad_etag_conflicting_marker_and_dry_run_never_patch(self):
+        with patch.dict(self.details, {"@odata.etag": "*"}):
+            with self.assertRaisesRegex(ValueError, "TASK_DETAILS_ETAG_UNAVAILABLE"):
+                ms_planner.mark_vbqppl_sync_confirmed(self.task_id)
+        with patch.dict(self.details, description="HAS_VBQPPL_SYNC_CONFIRMED_TASK_ID=another-task"):
+            with self.assertRaisesRegex(ValueError, "TASK_DESCRIPTION_HAS_CONFLICTING_MARKERS"):
+                ms_planner.mark_vbqppl_sync_confirmed(self.task_id)
+        self.assertEqual("would_mark", ms_planner.mark_vbqppl_sync_confirmed(self.task_id, dry_run=True))
+        self.assertEqual([], self.patches())
 
 
 class FakeResponse:

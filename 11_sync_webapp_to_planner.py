@@ -8,7 +8,7 @@ from typing import Any
 
 import requests
 from dotenv import load_dotenv
-from ms_planner import create_planner_task_from_record, delete_planner_task, parse_ddmmyyyy
+from ms_planner import create_planner_task_from_record, mark_vbqppl_sync_confirmed, parse_ddmmyyyy
 
 
 WEBAPP_TIMEOUT_SECONDS = 60
@@ -350,6 +350,122 @@ def find_record_for_planner_sync(
     return None
 
 
+def read_confirmed_task_record(task_id: str, *, expected_record: dict | None = None) -> dict:
+    if not task_id:
+        raise ValueError("MISSING_PLANNER_TASK_ID")
+
+    # get_all_records reads the official VBQPPL sheet. The write API can return
+    # success even when the requested column is missing from its headers.
+    matches = [row for row in get_records(DEFAULT_RECORD_ACTION) if clean_text(row.get("Planner Task ID")) == task_id]
+    if len(matches) != 1:
+        raise ValueError("TASK_ID_NOT_UNIQUE_IN_VBQPPL" if matches else "TASK_ID_NOT_FOUND_IN_VBQPPL")
+    row = matches[0]
+    row_number = clean_text(row.get("_rowNumber"))
+    so_hieu = clean_text(row.get("Số hiệu"))
+    if (row.get("Planner Task ID") != task_id or not row_number or not so_hieu
+            or clean_text(row.get("Planner Sync Status")) == DELETED_SYNC_STATUS):
+        raise ValueError("INVALID_VBQPPL_TASK_BINDING")
+    if expected_record is not None and (row_number, so_hieu) != (
+        clean_text(expected_record.get("_rowNumber")), clean_text(expected_record.get("Số hiệu"))
+    ):
+        raise ValueError("TASK_ID_BOUND_TO_DIFFERENT_VBQPPL_RECORD")
+    for field, env_name in (("Planner Plan ID", "PLANNER_PLAN_ID"), ("Planner Bucket ID", "PLANNER_BUCKET_ID_PHAP_CHE")):
+        stored_id = clean_text(row.get(field))
+        if stored_id and stored_id != get_required_env(env_name):
+            raise ValueError("VBQPPL_TASK_BINDING_OUTSIDE_CONFIGURED_BUCKET")
+    return row
+
+
+def marker_error_detail(exc: Exception) -> str:
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return f"Microsoft Graph HTTP {exc.response.status_code}"
+    if isinstance(exc, ValueError):
+        return str(exc)
+    return type(exc).__name__
+
+
+def reconcile_vbqppl_sync_marker(task_id: str, *, dry_run: bool = False) -> dict:
+    """Repair the marker for one existing Sheet binding without creating a task."""
+    task_id = clean_text(task_id)
+    result = {"ok": False, "task_id": task_id, "dry_run": dry_run, "writeback_confirmed": False}
+    try:
+        row = read_confirmed_task_record(task_id)
+        result.update(row_number=row["_rowNumber"], writeback_confirmed=True)
+        result["sync_marker"] = mark_vbqppl_sync_confirmed(task_id, dry_run=dry_run)
+    except Exception as exc:
+        result["message"] = "SYNC_MARKER_UNCONFIRMED" if result["writeback_confirmed"] else "WRITEBACK_UNCONFIRMED"
+        result["detail"] = marker_error_detail(exc)
+    else:
+        result["ok"] = True
+    return result
+
+
+def sync_record_to_planner(record: dict) -> tuple[dict | None, dict | None]:
+    row_number = record.get("_rowNumber")
+    so_hieu = clean_text(record.get("Số hiệu"))
+    print(f"Tạo Planner task cho row={row_number} | {so_hieu}")
+    failure = {"row_number": row_number, "so_hieu": so_hieu, "task_id": "", "rollback_result": None}
+    try:
+        task_result = create_planner_task_from_record(record)
+    except Exception as exc:
+        return None, {**failure, "message": str(exc)}
+
+    task_id = clean_text(task_result.get("task_id"))
+    failure["task_id"] = task_id
+    if not task_result.get("ok") or task_result.get("reused_existing"):
+        return None, {
+            **failure,
+            "message": task_result.get("message", "create_planner_task_from_record failed"),
+            "rollback_result": task_result.get("rollback_result"),
+        }
+
+    update_result = None
+    write_error = None
+    try:
+        if task_id:
+            update_result = update_record_with_planner_info(record, task_result)
+    except Exception as exc:
+        # A response can be lost after Sheets stores the ID. Use the same read
+        # back check regardless of whether the write was acknowledged.
+        write_error = marker_error_detail(exc)
+    try:
+        read_confirmed_task_record(task_id, expected_record=record)
+    except Exception as exc:
+        return None, {
+            **failure,
+            "message": "WRITEBACK_UNCONFIRMED",
+            "detail": marker_error_detail(exc),
+            "writeback_error": write_error,
+            "writeback_confirmed": False,
+            "rollback_result": {
+                "attempted": False,
+                "task_id": task_id,
+                "reason": "WRITEBACK_UNCONFIRMED",
+                "message": "TASK_PRESERVED_FOR_RECONCILIATION",
+            },
+        }
+
+    created = {
+        "row_number": row_number,
+        "task_id": task_id,
+        "title": task_result.get("title", ""),
+        "reused_existing": False,
+        "update_result": update_result,
+        "writeback_confirmed": True,
+    }
+    try:
+        created["sync_marker"] = mark_vbqppl_sync_confirmed(task_id)
+    except Exception as exc:
+        created["sync_marker"] = "unconfirmed"
+        return created, {
+            **failure,
+            "message": "SYNC_MARKER_UNCONFIRMED",
+            "detail": marker_error_detail(exc),
+            "writeback_confirmed": True,
+        }
+    return created, None
+
+
 def sync_single_webapp_record_to_planner(
     row_number: int | str | None = None,
     so_hieu: str = "",
@@ -411,85 +527,22 @@ def sync_single_webapp_record_to_planner(
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return summary
 
-    row_number = record.get("_rowNumber")
-    task_result: dict = {}
-    try:
-        print(f"Tạo Planner task cho row={row_number} | {record.get('Số hiệu', '')}")
-        task_result = create_planner_task_from_record(record)
-        if not task_result.get("ok"):
-            summary = {
-                "ok": False,
-                "dry_run": False,
-                "action": DEFAULT_RECORD_ACTION,
-                "target_row_number": row_number,
-                "target_so_hieu": clean_text(record.get("Số hiệu")),
-                "total_records": len(records),
-                "created_tasks": 0,
-                "failed_records": 1,
-                "failed_items": [
-                    {
-                        "row_number": row_number,
-                        "so_hieu": record.get("Số hiệu", ""),
-                        "message": task_result.get("message", "create_planner_task_from_record failed"),
-                    }
-                ],
-            }
-            print(json.dumps(summary, ensure_ascii=False, indent=2))
-            return summary
-
-        update_result = update_record_with_planner_info(record, task_result)
-        reused_existing = bool(task_result.get("reused_existing"))
-        summary = {
-            "ok": True,
-            "dry_run": False,
-            "action": DEFAULT_RECORD_ACTION,
-            "target_row_number": row_number,
-            "target_so_hieu": clean_text(record.get("Số hiệu")),
-            "total_records": len(records),
-            "created_tasks": 0 if reused_existing else 1,
-            "failed_records": 0,
-            "reused_existing": reused_existing,
-            "created_items": [
-                {
-                    "row_number": row_number,
-                    "task_id": task_result.get("task_id", ""),
-                    "title": task_result.get("title", ""),
-                    "update_result": update_result,
-                }
-            ],
-        }
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
-        return summary
-    except Exception as exc:
-        rollback_result = None
-        if task_result.get("ok") and task_result.get("task_id"):
-            rollback_result = {
-                "attempted": False,
-                "task_id": task_result["task_id"],
-                "reason": "WRITEBACK_UNCONFIRMED",
-                "message": "TASK_PRESERVED_FOR_RECONCILIATION",
-            }
-        summary = {
-            "ok": False,
-            "dry_run": False,
-            "action": DEFAULT_RECORD_ACTION,
-            "target_row_number": row_number,
-            "target_so_hieu": clean_text(record.get("Số hiệu")),
-            "total_records": len(records),
-            "created_tasks": 0,
-            "failed_records": 1,
-            "failed_items": [
-                    {
-                        "row_number": row_number,
-                        "so_hieu": record.get("Số hiệu", ""),
-                        "task_id": task_result.get("task_id", ""),
-                        "message": str(exc),
-                        "rollback_result": rollback_result,
-                    }
-                ],
-            }
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
-        return summary
+    created, failure = sync_record_to_planner(record)
+    summary = {
+        "ok": failure is None,
+        "dry_run": False,
+        "action": DEFAULT_RECORD_ACTION,
+        "target_row_number": record.get("_rowNumber"),
+        "target_so_hieu": clean_text(record.get("Số hiệu")),
+        "total_records": len(records),
+        "created_tasks": int(created is not None),
+        "failed_records": int(failure is not None),
+        "reused_existing": False,
+        "created_items": [created] if created else [],
+        "failed_items": [failure] if failure else [],
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return summary
 
 
 def sync_webapp_to_planner(
@@ -540,54 +593,12 @@ def sync_webapp_to_planner(
         return summary
 
     for record in records_to_process:
-        row_number = record.get("_rowNumber")
-        task_result: dict = {}
-        try:
-            print(f"Tạo Planner task cho row={row_number} | {record.get('Số hiệu', '')}")
-            task_result = create_planner_task_from_record(record)
-            if not task_result.get("ok"):
-                failed_records.append(
-                    {
-                        "row_number": row_number,
-                        "so_hieu": record.get("Số hiệu", ""),
-                        "task_id": task_result.get("task_id", ""),
-                        "message": task_result.get("message", "create_planner_task_from_record failed"),
-                        "rollback_result": task_result.get("rollback_result"),
-                    }
-                )
-                continue
+        created, failure = sync_record_to_planner(record)
+        if created:
+            created_tasks.append(created)
+        if failure:
+            failed_records.append(failure)
 
-            update_result = update_record_with_planner_info(record, task_result)
-            reused_existing = bool(task_result.get("reused_existing"))
-            created_tasks.append(
-                {
-                    "row_number": row_number,
-                    "task_id": task_result.get("task_id", ""),
-                    "title": task_result.get("title", ""),
-                    "reused_existing": reused_existing,
-                    "update_result": update_result,
-                }
-            )
-        except Exception as exc:
-            rollback_result = None
-            if task_result.get("ok") and task_result.get("task_id"):
-                rollback_result = {
-                    "attempted": False,
-                    "task_id": task_result["task_id"],
-                    "reason": "WRITEBACK_UNCONFIRMED",
-                    "message": "TASK_PRESERVED_FOR_RECONCILIATION",
-                }
-            failed_records.append(
-                {
-                    "row_number": row_number,
-                    "so_hieu": record.get("Số hiệu", ""),
-                    "task_id": task_result.get("task_id", ""),
-                    "message": str(exc),
-                    "rollback_result": rollback_result,
-                }
-            )
-
-    reused_existing = any(bool(item.get("reused_existing")) for item in created_tasks)
     summary = {
         "ok": len(failed_records) == 0,
         "dry_run": False,
@@ -596,9 +607,9 @@ def sync_webapp_to_planner(
         "skipped_records": len(skipped_records),
         "candidate_records": len(candidate_records),
         "records_to_process": len(records_to_process),
-        "created_tasks": sum(1 for item in created_tasks if not item.get("reused_existing")),
+        "created_tasks": len(created_tasks),
         "failed_records": len(failed_records),
-        "reused_existing": reused_existing,
+        "reused_existing": False,
         "created_items": created_tasks,
         "failed_items": failed_records,
     }
@@ -609,7 +620,8 @@ def sync_webapp_to_planner(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Đồng bộ record WebApp/Google Sheet sang Microsoft Planner.")
     parser.add_argument("--limit", type=int, default=1, help="Giới hạn số record tạo task. Dùng 0 để không giới hạn.")
-    parser.add_argument("--dry-run", action="store_true", help="Chỉ in record sẽ xử lý, không tạo task thật.")
+    parser.add_argument("--dry-run", action="store_true", help="Chỉ kiểm tra, không ghi thay đổi.")
+    parser.add_argument("--reconcile-task-id", help="Đối soát và bổ sung dấu xác nhận cho một Planner Task ID đã lưu trong VBQPPL.")
     parser.add_argument(
         "--debug-skip",
         action="store_true",
@@ -622,6 +634,15 @@ def main() -> None:
         help="WebApp action để lấy dữ liệu. Mặc định lấy sheet VBQPPL; get_pending_records chỉ dùng với --dry-run.",
     )
     args = parser.parse_args()
+
+    if args.reconcile_task_id is not None:
+        if args.action != DEFAULT_RECORD_ACTION:
+            parser.error("--reconcile-task-id chỉ đọc sheet VBQPPL chính thức.")
+        result = reconcile_vbqppl_sync_marker(args.reconcile_task_id, dry_run=args.dry_run)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if not result["ok"]:
+            sys.exit(1)
+        return
 
     sync_webapp_to_planner(limit=args.limit, dry_run=args.dry_run, action=args.action, debug_skip=args.debug_skip)
 

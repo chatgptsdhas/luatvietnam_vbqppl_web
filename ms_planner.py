@@ -1,8 +1,11 @@
 import json
 import os
+import re
 import sys
+import unicodedata
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,6 +19,7 @@ REQUEST_TIMEOUT_SECONDS = 45
 MAX_CHECKLIST_TITLE_LENGTH = 100
 MAX_TASK_TITLE_LENGTH = 255
 MAX_REFERENCE_ALIAS_LENGTH = 100
+VBQPPL_SYNC_MARKER_PREFIX = "HAS_VBQPPL_SYNC_CONFIRMED_TASK_ID="
 LOCAL_TIMEZONE = ZoneInfo("Asia/Ho_Chi_Minh")
 PLANNER_REFERENCE_ODATA_TYPE = "microsoft.graph.plannerExternalReference"
 PLANNER_REFERENCE_KEY_REPLACEMENTS = [
@@ -380,6 +384,63 @@ def update_task_details(
 
 def get_task(token: str, task_id: str) -> dict:
     return graph_request(token, "GET", f"/planner/tasks/{task_id}") or {}
+
+
+def mark_vbqppl_sync_confirmed(task_id: str, *, dry_run: bool = False) -> str:
+    """Mark an exact Task ID after the caller verifies its official Sheet binding."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", task_id):
+        raise ValueError("INVALID_PLANNER_TASK_ID")
+
+    plan_id = get_required_env("PLANNER_PLAN_ID")
+    bucket_id = get_required_env("PLANNER_BUCKET_ID_PHAP_CHE")
+    token = get_token()
+    marker = VBQPPL_SYNC_MARKER_PREFIX + task_id
+
+    for attempt in range(3):
+        task = get_task(token, task_id)
+        if (task.get("id"), task.get("planId"), task.get("bucketId")) != (task_id, plan_id, bucket_id):
+            raise ValueError("TASK_OUTSIDE_CONFIGURED_VBQPPL_BUCKET")
+
+        # The configured ID is also used by older setups. Check the live bucket
+        # name so pointing the configuration at Pháp chế cannot enable marking it.
+        bucket = graph_request(token, "GET", f"/planner/buckets/{quote(bucket_id, safe='')}") or {}
+        bucket_name = unicodedata.normalize("NFC", str(bucket.get("name") or ""))
+        bucket_name = " ".join(bucket_name.split()).casefold()
+        if (bucket.get("id"), bucket.get("planId")) != (bucket_id, plan_id) or not bucket_name:
+            raise ValueError("VBQPPL_BUCKET_UNVERIFIED")
+        if bucket_name == "pháp chế":
+            raise ValueError("HISTORICAL_PHAP_CHE_BUCKET")
+
+        details = get_task_details(token, task_id)
+        description = details.get("description")
+        if "description" not in details or (description is not None and not isinstance(description, str)):
+            raise ValueError("TASK_DESCRIPTION_UNAVAILABLE")
+        description = description or ""
+        markers = [line.strip() for line in description.splitlines() if line.strip().startswith(VBQPPL_SYNC_MARKER_PREFIX)]
+        if markers == [marker]:
+            return "already_marked"
+        if markers:
+            raise ValueError("TASK_DESCRIPTION_HAS_CONFLICTING_MARKERS")
+
+        etag = details.get("@odata.etag")
+        if not isinstance(etag, str) or not etag.strip() or etag.strip() == "*":
+            raise ValueError("TASK_DETAILS_ETAG_UNAVAILABLE")
+        if dry_run:
+            return "would_mark"
+
+        separator = "\n" if description and not description.endswith(("\n", "\r")) else ""
+        try:
+            graph_request(
+                token,
+                "PATCH",
+                f"/planner/tasks/{task_id}/details",
+                body={"description": description + separator + marker},
+                headers={"If-Match": etag},
+            )
+            return "marked"
+        except requests.HTTPError as exc:
+            if attempt == 2 or exc.response is None or exc.response.status_code not in (409, 412):
+                raise
 
 
 def update_task(token: str, task_id: str, etag: str, body: dict) -> dict:
