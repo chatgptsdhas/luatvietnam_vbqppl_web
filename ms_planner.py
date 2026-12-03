@@ -519,8 +519,16 @@ def create_planner_task_from_record(record: dict) -> dict:
                 raise RuntimeError("Graph đã tạo task nhưng response không có id.")
             created_task = recovered_task
             reused_existing = True
-        planner_web_url = build_planner_task_url(task_id)
+        if reused_existing:
+            return {
+                "ok": False,
+                "task_id": task_id,
+                "title": title,
+                "reused_existing": True,
+                "message": "EXISTING_TASK_REQUIRES_RECONCILIATION",
+            }
 
+        planner_web_url = build_planner_task_url(task_id)
         details = get_task_details(token, task_id)
         update_task_details(
             token=token,
