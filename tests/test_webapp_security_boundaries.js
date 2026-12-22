@@ -65,7 +65,8 @@ function makeRange(sheet, row, col, numRows, numCols) {
     },
     setValue(v) { while (sheet.data.length < row) sheet.data.push([]); sheet.data[row - 1][col - 1] = v; },
     setFontWeight() { return this; },
-    getDataValidation() { return null; },
+    getDataValidation() { return sheet.validation?.[row + ':' + col] || null; },
+    getFormula() { return sheet.formulas?.[row + ':' + col] || ''; },
     clearContent() { const r = sheet.data[row - 1]; if (r) r[col - 1] = ''; },
     sort() { return this; }
   };
@@ -364,6 +365,224 @@ check('request_planner_sync_envelope rejects paths outside the whitelist', () =>
   assert.strictEqual(res.ok, false);
   assert.strictEqual(res.error, 'INVALID_REQUEST');
 });
+
+// Reuse doPost and the same sheet/lock mocks for the import regression.
+const intakeHeaders = ['Số hiệu', 'Loại văn bản', 'Tên văn bản', 'Link Văn bản', 'Trạng thái duyệt',
+  'Hướng dẫn thực hiện', 'Sửa đổi, bổ sung cho', 'Ghi chú quan hệ pháp lý', 'Căn cứ pháp lý', 'Sửa đổi, bổ sung bởi'];
+
+function importFixture(intakeRows, masterNumbers) {
+  resetSheets();
+  setupScriptProperties();
+  const intake = ss.getSheetByName('VBQPPL_Nhap');
+  const master = ss.getSheetByName('VBQPPL');
+  intake.data = [intakeHeaders, ...intakeRows];
+  master.data = [['ID VĂN BẢN', 'Số hiệu'], ...masterNumbers.map((number, i) => ['ID' + i, number])];
+  return { intake, master };
+}
+
+function intakeRecord(number, state, guidance = '', amendment = '', note = '') {
+  return [number, 'Luật', 'Văn bản căn cứ', 'https://luatvietnam.vn/example.html', state, guidance, amendment, note, '', ''];
+}
+
+function importBody(number, type, title, references = {}, url = 'https://luatvietnam.vn/example.html', options = {}) {
+  const diagram = {};
+  for (const [heading, numbers] of Object.entries(references)) {
+    diagram[heading] = { items: numbers.map(reference => ({ so_hieu_chinh: reference, noi_dung: reference })) };
+  }
+  return { token: PUBLIC_TOKEN, service_token: SERVICE_TOKEN, action: 'import_vbqppl_nhap',
+    payload: { 'Số hiệu': number, 'Loại văn bản': type, 'Tên văn bản': title, 'Link Văn bản': url,
+      'Trạng thái duyệt': 'Chờ kiểm tra' },
+    luoc_do_data: { quan_he_phap_ly_theo_luoc_do: diagram }, options };
+}
+
+for (const [number, type, targets] of [
+  ['436/2026/NĐ-CP', 'Nghị định', [['143/2025/QH15', '']]],
+  ['71/2026/TT-BCT', 'Thông tư', [['36/2005/QH11', '']]],
+  ['56/2026/TT-NHNN', 'Thông tư', [['143/2025/QH15', '']]],
+  ['390/2026/NĐ-CP', 'Nghị định', [['143/2025/QH15', ''], ['76/2025/QH15', ''], ['59/2020/QH14', ''], ['36/2005/QH11', '']]],
+  ['384/2026/NĐ-CP', 'Nghị định', [['75/2025/QH15', 'Đã kiểm tra'], ['36/2005/QH11', '']]],
+  ['374/2026/NĐ-CP', 'Nghị định', [['22/2023/QH15', '']]]
+]) {
+  check(number + ' records all observed reverse targets without changing their cells', () => {
+    const numbers = targets.map(([basis]) => basis);
+    const { intake, master } = importFixture(targets.map(([basis, state]) => intakeRecord(basis, state)), numbers);
+    const priorRows = JSON.stringify(intake.data);
+    const masterBefore = JSON.stringify(master.data);
+    const response = callDoPost(importBody(number, type, type + ' số ' + number, { 'Văn bản căn cứ': numbers }));
+    assert.strictEqual(response.ok, true, JSON.stringify(response));
+    assert.strictEqual(response.result.write_result.action, 'inserted');
+    assert.deepStrictEqual(response.result.reverse_relationships.updated, []);
+    assert.deepStrictEqual(response.result.reverse_relationships.deferred.map(item => [item.so_hieu, item.reason]),
+      targets.map(([basis, state]) => [basis, state ? 'TARGET_STATUS_PROTECTED' : 'TARGET_STATUS_UNKNOWN']));
+    assert.strictEqual(JSON.stringify(intake.data.slice(0, -1)), priorRows);
+    assert.strictEqual(JSON.stringify(master.data), masterBefore);
+    for (const basis of numbers) assert.ok(intake.data.at(-1)[7].includes(basis));
+  });
+}
+
+check('excluded import returns skipped before any workbook read, data write or import audit write', () => {
+  const { intake } = importFixture([intakeRecord('36/2005/QH11', 'Chờ kiểm tra')], ['36/2005/QH11']);
+  const before = JSON.stringify(intake.data);
+  const original = ctx.SpreadsheetApp.getActiveSpreadsheet;
+  let access = 0;
+  ctx.SpreadsheetApp.getActiveSpreadsheet = () => { access++; return ss; };
+  try {
+    const result = callDoPost(importBody('01/2026/QĐ-TTg', 'Quyết định', 'Quyết định', { 'Văn bản căn cứ': ['36/2005/QH11'] }));
+    assert.strictEqual(result.result.write_result.reason_code, 'SKIP_DOC_TYPE');
+    assert.strictEqual(access, 0);
+    assert.strictEqual(ss.getSheetByName('WEBAPP_DEBUG_LOG'), null);
+    assert.strictEqual(JSON.stringify(intake.data), before);
+  } finally {
+    ctx.SpreadsheetApp.getActiveSpreadsheet = original;
+  }
+});
+
+check('re-importing a checked, approved or transferred intake row cannot change the row or reverse cells', () => {
+  const number = '27/2026/QH16', basis = '36/2005/QH11';
+  for (const state of ['Đã kiểm tra', 'Đã duyệt', 'Đã chuyển', 'Không liên quan']) {
+    const { intake } = importFixture([intakeRecord(number, state), intakeRecord(basis, 'Chờ kiểm tra')], [basis]);
+    const before = JSON.stringify(intake.data);
+    const res = callDoPost(importBody(number, 'Luật', 'Luật cần cập nhật', { 'Văn bản căn cứ': [basis] }));
+    assert.strictEqual(res.result.write_result.reason_code, 'INTAKE_STATUS_PROTECTED');
+    assert.strictEqual(JSON.stringify(intake.data), before);
+    assert.strictEqual(ss.getSheetByName('WEBAPP_DEBUG_LOG'), null);
+  }
+});
+
+check('reverse amendment without bases checks the dropdown after writing the source and keeps old values', () => {
+  const number = '27/2026/QH16', amending = '36/2005/QH11';
+  const { intake } = importFixture([intakeRecord(amending, 'Cần kiểm tra', '', '99/2020/QH14')], [amending]);
+  let committed = false;
+  let held = false;
+  const originalFlush = ctx.SpreadsheetApp.flush;
+  const originalLock = ctx.LockService.getScriptLock;
+  const originalRange = intake.getRange;
+  const originalAppend = intake.appendRow;
+  ctx.LockService.getScriptLock = () => ({
+    tryLock() { assert.strictEqual(held, false); held = true; return true; },
+    releaseLock() { assert.strictEqual(held, true); held = false; }
+  });
+  ctx.SpreadsheetApp.flush = () => {
+    assert.strictEqual(held, true);
+    committed = intake.data.some(row => row[0] === number);
+  };
+  intake.getRange = function (...args) { assert.strictEqual(held, true); return originalRange.apply(this, args); };
+  intake.appendRow = function (...args) { assert.strictEqual(held, true); return originalAppend.apply(this, args); };
+  intake.validation = { '2:7': {
+    getCriteriaType: () => 'VALUE_IN_RANGE',
+    getCriteriaValues: () => [{ getDisplayValues: () => committed ? [[number]] : [] }]
+  } };
+  try {
+    const body = importBody(number, 'Luật', 'Luật sửa đổi', { 'Văn bản sửa đổi, bổ sung': [amending] }, undefined,
+      { relationship_value_mode: 'id_van_ban', relationship_cell_strategy: 'multi_line' });
+    const res = callDoPost(body);
+    assert.strictEqual(res.result.reverse_relationships.updated.length, 1);
+    assert.strictEqual(intake.data[1][6], '99/2020/QH14\n' + number);
+    const repeated = callDoPost(body);
+    assert.strictEqual(repeated.result.write_result.action, 'updated');
+    assert.strictEqual(repeated.result.reverse_relationships.updated.length, 0);
+    assert.strictEqual(intake.data[1][6], '99/2020/QH14\n' + number);
+    assert.strictEqual(held, false);
+  } finally {
+    ctx.SpreadsheetApp.flush = originalFlush;
+    ctx.LockService.getScriptLock = originalLock;
+  }
+});
+
+check('rejected dropdown and formula do not clear or write any reverse target', () => {
+  const basis = '36/2005/QH11', second = '23/2018/QH14';
+  const { intake } = importFixture([intakeRecord(basis, 'Chờ kiểm tra', '99/2020/QH14'),
+    intakeRecord(second, 'Chờ kiểm tra', '88/2020/QH14')], [basis, second]);
+  intake.validation = { '2:6': { getCriteriaType: () => 'VALUE_IN_LIST', getCriteriaValues: () => [['99/2020/QH14']] } };
+  intake.formulas = { '3:6': '=A3' };
+  const result = callDoPost(importBody('27/2026/QH16', 'Luật', 'Luật sửa đổi', { 'Văn bản căn cứ': [basis, second] })).result;
+  assert.deepStrictEqual(result.reverse_relationships.deferred.map(item => item.reason),
+    ['TARGET_VALIDATION_REJECTS_VALUE', 'TARGET_HAS_FORMULA']);
+  assert.strictEqual(intake.data[1][5], '99/2020/QH14');
+  assert.strictEqual(intake.data[2][5], '88/2020/QH14');
+  assert.ok(intake.data[3][7].includes('Ô đích có công thức'));
+});
+
+check('reverse target changed during validation is deferred without reverting the concurrent edit', () => {
+  const basis = '36/2005/QH11', number = '27/2026/QH16';
+  const { intake } = importFixture([intakeRecord(basis, 'Chờ kiểm tra', '99/2020/QH14')], [basis]);
+  intake.validation = { '2:6': {
+    getCriteriaType: () => 'VALUE_IN_LIST',
+    getCriteriaValues() {
+      intake.data[1][4] = 'Đã kiểm tra';
+      return [[number]];
+    }
+  } };
+  const result = callDoPost(importBody(number, 'Luật', 'Luật sửa đổi', { 'Văn bản căn cứ': [basis] })).result;
+  assert.strictEqual(result.reverse_relationships.deferred[0].reason, 'TARGET_CHANGED');
+  assert.strictEqual(intake.data[1][4], 'Đã kiểm tra');
+  assert.strictEqual(intake.data[1][5], '99/2020/QH14');
+});
+
+check('already approved reverse target is reported without calling its setter', () => {
+  const basis = '36/2005/QH11', number = '27/2026/QH16';
+  const { intake } = importFixture([intakeRecord(basis, 'Đã duyệt', '99/2020/QH14')], [basis]);
+  const originalRange = intake.getRange;
+  let attemptedReverseWrites = 0;
+  intake.getRange = function (...args) {
+    const range = originalRange.apply(this, args);
+    if (args[0] === 2 && args[1] === 6) range.setValue = () => { attemptedReverseWrites++; };
+    return range;
+  };
+  const result = callDoPost(importBody(number, 'Luật', 'Luật sửa đổi', { 'Văn bản căn cứ': [basis] })).result;
+  assert.strictEqual(result.reverse_relationships.deferred[0].reason, 'TARGET_STATUS_PROTECTED');
+  assert.strictEqual(attemptedReverseWrites, 0);
+  assert.strictEqual(intake.data[1][5], '99/2020/QH14');
+});
+
+check('failed intake insert never touches the reverse target', () => {
+  const basis = '36/2005/QH11';
+  const { intake } = importFixture([intakeRecord(basis, 'Chờ kiểm tra')], [basis]);
+  const before = JSON.stringify(intake.data);
+  intake.appendRow = () => { throw new Error('TEST insert failure'); };
+  const result = callDoPost(importBody('27/2026/QH16', 'Luật', 'Luật sửa đổi', { 'Văn bản căn cứ': [basis] }));
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(JSON.stringify(intake.data), before);
+});
+
+check('ambiguous normalized numbers never pick one of the existing rows for an import update', () => {
+  const number = '436/2026/NĐ-CP';
+  const { intake } = importFixture([intakeRecord(number, 'Chờ kiểm tra'),
+    intakeRecord('436/2026/NDCP', 'Đã kiểm tra')], ['36/2005/QH11']);
+  const before = JSON.stringify(intake.data);
+  const result = callDoPost(importBody(number, 'Nghị định', 'Nghị định đang thử')).result;
+  assert.strictEqual(result.write_result.reason_code, 'AMBIGUOUS_INTAKE_MATCH');
+  assert.strictEqual(JSON.stringify(intake.data), before);
+  assert.strictEqual(ss.getSheetByName('WEBAPP_DEBUG_LOG'), null);
+});
+
+check('contended ScriptLock stops before accessing the workbook', () => {
+  const oldLock = ctx.LockService.getScriptLock, oldAccess = ctx.SpreadsheetApp.getActiveSpreadsheet;
+  ctx.LockService.getScriptLock = () => ({ tryLock: () => false, releaseLock() { throw new Error('Unexpected release'); } });
+  ctx.SpreadsheetApp.getActiveSpreadsheet = () => { throw new Error('Unexpected Sheet access'); };
+  try {
+    assert.throws(() => ctx.processPayload_({ 'Số hiệu': '27/2026/QH16', 'Loại văn bản': 'Luật' }, {}, {}), /không lấy được lock/);
+  } finally {
+    ctx.LockService.getScriptLock = oldLock;
+    ctx.SpreadsheetApp.getActiveSpreadsheet = oldAccess;
+  }
+});
+
+const dailyConfig = JSON.parse(fs.readFileSync(__dirname + '/../config/scan_config.json', 'utf8'));
+for (const [i, slug] of dailyConfig.ma_linh_vuc.entries()) {
+  check('legacy daily field ' + slug + ' still inserts and updates an unreviewed intake row', () => {
+    const number = String(100 + i) + '/2026/TT-BTC';
+    const { intake } = importFixture([], ['36/2005/QH11']);
+    const url = 'https://luatvietnam.vn/' + slug + '/thong-tu-' + (100 + i) + '-450100-d1.html';
+    const first = callDoPost(importBody(number, 'Thông tư', 'Thông tư kiểm thử', {}, url));
+    assert.strictEqual(first.result.write_result.action, 'inserted');
+    const next = callDoPost(importBody(number, 'Thông tư', 'Thông tư kiểm thử cập nhật', {}, url));
+    assert.strictEqual(next.result.write_result.action, 'updated');
+    assert.strictEqual(intake.getLastRow(), 2);
+    assert.strictEqual(intake.data[1][2], 'Thông tư kiểm thử cập nhật');
+    assert.strictEqual(intake.data[1][4], 'Chờ kiểm tra');
+  });
+}
 
 console.log('\n----------------------------------------');
 console.log(`TOTAL: ${pass + fail}, PASS: ${pass}, FAIL: ${fail}`);
