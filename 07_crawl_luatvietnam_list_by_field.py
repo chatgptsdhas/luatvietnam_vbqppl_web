@@ -61,6 +61,7 @@ FIELD_SLUG_TO_NAME = {
     "thue": "Thuế-Phí-Lệ phí",
     "xay-dung": "Xây dựng",
     "y-te": "Y tế-Sức khỏe",
+    "thuong-mai": "Thương mại - Quảng cáo",
 }
 
 
