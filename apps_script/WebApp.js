@@ -158,11 +158,13 @@ function doPost(e) {
 
   try {
     const request = parseRequest_(e);
-    appendDebugLog_('REQUEST_RECEIVED', {
-      payload: request.payload || {}, options: request.options || {}, action: request.action,
-      luoc_do_keys: Object.keys(((request.luoc_do_data || {}).quan_he_phap_ly_theo_luoc_do || {})),
-      luoc_do_data: request.luoc_do_data || {}
-    });
+    if (request.action !== 'import_vbqppl_nhap') {
+      appendDebugLog_('REQUEST_RECEIVED', {
+        payload: request.payload || {}, options: request.options || {}, action: request.action,
+        luoc_do_keys: Object.keys(((request.luoc_do_data || {}).quan_he_phap_ly_theo_luoc_do || {})),
+        luoc_do_data: request.luoc_do_data || {}
+      });
+    }
 
     validateToken_(request.token);
 
@@ -183,7 +185,11 @@ function doPost(e) {
         const luocDoData = request.luoc_do_data || {};
         const options = request.options || {};
         const result = processPayload_(payload, luocDoData, options);
-        appendDebugLog_('RESULT_CREATED', { payload: payload, write_result: result.write_result || {}, match_report: result.match_report || {}, matched_payload: result.matched_payload || {} });
+        if (result.write_result.action === 'skipped') {
+          return jsonResponse_({ ok: true, message: result.write_result.reason_message, result: result });
+        }
+        appendDebugLog_('RESULT_CREATED', { payload: payload, write_result: result.write_result, reverse_relationships: result.reverse_relationships,
+          match_report: result.match_report, matched_payload: result.matched_payload });
         return jsonResponse_({ ok: true, message: 'Đã đối chiếu và ghi VBQPPL_Nhap.', result: result });
       }
 
@@ -621,27 +627,69 @@ function processPayload_(payload, luocDoData, options) {
     throw new Error('Hệ thống Google đang bận, không lấy được lock để ghi VBQPPL_Nhap. Vui lòng thử lại.');
   }
   try {
+    const skipCheck = shouldSkipPayloadBeforeWrite_(payload);
+    const soHieu = String(payload['Số hiệu'] || '').trim();
+    if (skipCheck.skip) return { write_result: skippedImportWriteResult_(soHieu, skipCheck.code, skipCheck.message) };
+
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sheetVbqppl = ss.getSheetByName(WEBAPP_CONFIG.SHEET_VBQPPL);
     const sheetNhap = ss.getSheetByName(WEBAPP_CONFIG.SHEET_NHAP);
     if (!sheetVbqppl) throw new Error('Không tìm thấy sheet: ' + WEBAPP_CONFIG.SHEET_VBQPPL);
     if (!sheetNhap) throw new Error('Không tìm thấy sheet: ' + WEBAPP_CONFIG.SHEET_NHAP);
 
+    const headerInfo = getHeaderInfo_(sheetNhap);
+    if (!headerInfo.map['Số hiệu']) throw new Error('Sheet VBQPPL_Nhap thiếu cột Số hiệu.');
+    const intakeRows = indexIntakeRowsByNumber_(sheetNhap, headerInfo.map['Số hiệu']);
+    const existing = intakeRows.get(normalizeDocNumberForMatch_(soHieu)) || [];
+    if (existing.length > 1) {
+      return { write_result: skippedImportWriteResult_(soHieu, 'AMBIGUOUS_INTAKE_MATCH', 'Có nhiều dòng trùng số hiệu trong VBQPPL_Nhap.') };
+    }
+    const targetRow = existing[0] || 0;
+
     const vbqpplIndexInfo = buildVbqpplIndex_(sheetVbqppl);
     const matchResult = matchRelationships_(luocDoData, vbqpplIndexInfo.index);
     const finalPayload = applyMatchResultToPayload_(payload, matchResult, options || {});
-    syncReverseGuidanceLinks_(sheetNhap, finalPayload, options || {});
-
-    const skipCheck = shouldSkipPayloadBeforeWrite_(payload);
-    if (skipCheck.skip) {
-      return { write_result: { action: 'skipped', reason_code: skipCheck.code, reason_message: skipCheck.message, so_hieu: payload['Số hiệu'] || '' } };
+    const writeResult = upsertToNhapSheet_(sheetNhap, finalPayload, headerInfo, targetRow);
+    if (writeResult.action === 'skipped') return { write_result: writeResult };
+    // Dropdown quan hệ có thể tham chiếu cột Số hiệu. Đưa dòng mới vào nguồn trước khi xác thực.
+    SpreadsheetApp.flush();
+    const reverse = syncReverseGuidanceLinks_(sheetNhap, headerInfo.map, intakeRows, soHieu, matchResult.report, options || {});
+    if (reverse.deferred.length) {
+      const noteCol = headerInfo.map['Ghi chú quan hệ pháp lý'];
+      const noteCell = noteCol ? sheetNhap.getRange(writeResult.row_number, noteCol) : null;
+      const existingNote = noteCell ? noteCell.getValue() : finalPayload['Ghi chú quan hệ pháp lý'];
+      const noteLines = reverse.deferred.map(item =>
+        'Chờ cập nhật quan hệ ngược: ' + [item.so_hieu, item.column, item.message].join(' | '));
+      finalPayload['Ghi chú quan hệ pháp lý'] = uniqueList_(String(existingNote || '').split(/\r?\n/).concat(noteLines)).filter(Boolean).join('\n');
+      if (noteCell && finalPayload['Ghi chú quan hệ pháp lý'] !== existingNote) noteCell.setValue(finalPayload['Ghi chú quan hệ pháp lý']);
     }
-    const writeResult = upsertToNhapSheet_(sheetNhap, finalPayload);
-    SpreadsheetApp.flush(); // bắt buộc commit trước khi trả response / nhả lock
-    return { write_result: writeResult, matched_payload: finalPayload, match_report: matchResult.report, vbqppl_index_count: vbqpplIndexInfo.count };
+    if (reverse.updated.length || reverse.deferred.length) SpreadsheetApp.flush();
+    return { write_result: writeResult, matched_payload: finalPayload, match_report: matchResult.report,
+      reverse_relationships: reverse, vbqppl_index_count: vbqpplIndexInfo.count };
   } finally {
     lock.releaseLock();
   }
+}
+
+function skippedImportWriteResult_(soHieu, code, message) {
+  return { action: 'skipped', reason_code: code, reason_message: message, so_hieu: soHieu };
+}
+
+function isPendingIntakeStatus_(status) {
+  return status === STATUS_CHO_KIEM_TRA || status === 'Cần kiểm tra';
+}
+
+function indexIntakeRowsByNumber_(sheet, numberCol) {
+  const index = new Map();
+  const rowCount = sheet.getLastRow() - 1;
+  if (rowCount < 1) return index;
+  sheet.getRange(2, numberCol, rowCount, 1).getValues().forEach(([value], offset) => {
+    const key = normalizeDocNumberForMatch_(value);
+    if (!key) return;
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(offset + 2);
+  });
+  return index;
 }
 
 function parseRelationshipCellValues_(raw) {
@@ -667,49 +715,58 @@ function isValueAllowedByValidation_(cell, value) {
   return true;
 }
 
-function safeSetRelationshipValues_(cell, values, options) {
-  const normalized = uniqueList_((values || []).map(v => String(v || '').trim()).filter(Boolean));
-  const allowed = normalized.filter(v => isValueAllowedByValidation_(cell, v));
-  let strategy = String((options && options.relationship_cell_strategy) || 'multi_select').toLowerCase();
-  if (strategy === 'first_only') strategy = 'multi_select';
-  const nextValue = (strategy === 'multi_line') ? allowed.join('\n') : allowed.join(', ');
-  cell.setValue(nextValue);
-  return { written: allowed, skipped: normalized.filter(v => allowed.indexOf(v) === -1) };
+function syncReverseGuidanceLinks_(sheet, columns, intakeRows, currentSoHieu, report, options) {
+  const result = { updated: [], deferred: [] };
+  const currentKey = normalizeDocNumberForMatch_(currentSoHieu);
+  const separator = String(options.relationship_cell_strategy || '').toLowerCase() === 'multi_line' ? '\n' : ', ';
+  const rules = [
+    ['Văn bản căn cứ', 'Hướng dẫn thực hiện'],
+    ['Văn bản sửa đổi, bổ sung', 'Sửa đổi, bổ sung cho']
+  ];
+  for (const [heading, column] of rules) {
+    const targets = new Map(report[heading].matched_details.map(item =>
+      [normalizeDocNumberForMatch_(item.so_hieu_trong_vbqppl), item.so_hieu_trong_vbqppl]));
+    for (const [key, soHieu] of targets) {
+      if (!key || key === currentKey) continue;
+      const rows = intakeRows.get(key) || [];
+      const item = { so_hieu: soHieu, column: column, row_number: rows.length === 1 ? rows[0] : null };
+      try {
+        const outcome = appendReverseRelationship_(sheet, columns, rows, column, currentSoHieu, currentKey, separator);
+        if (outcome.updated) result.updated.push(item);
+        if (outcome.reason) result.deferred.push(Object.assign(item, outcome));
+      } catch (error) {
+        result.deferred.push(Object.assign(item, { reason: 'REVERSE_UPDATE_FAILED', message: 'Không kiểm tra hoặc cập nhật được ô đích' }));
+      }
+    }
+  }
+  return result;
 }
 
-function syncReverseGuidanceLinks_(sheetNhap, finalPayload, options) {
-  const currentSoHieu = String(finalPayload['Số hiệu'] || '').trim();
-  if (!currentSoHieu) return;
-  const canCuValues = parseRelationshipCellValues_(finalPayload['Căn cứ pháp lý'] || '');
-  if (!canCuValues.length) return;
-
-  const headerInfo = getHeaderInfo_(sheetNhap);
-  const map = headerInfo.map;
-  if (!map['Số hiệu'] || !map['Hướng dẫn thực hiện']) return;
-
-  canCuValues.forEach(canCuSoHieu => {
-    const rowNum = findRowByValue_(sheetNhap, map['Số hiệu'], canCuSoHieu);
-    if (rowNum < 2) return;
-    const targetCell = sheetNhap.getRange(rowNum, map['Hướng dẫn thực hiện']);
-    const currentCell = targetCell.getValue();
-    const values = parseRelationshipCellValues_(currentCell);
-    if (values.indexOf(currentSoHieu) !== -1) return;
-    values.push(currentSoHieu);
-    safeSetRelationshipValues_(targetCell, values, options || {});
-  });
-
-  const suaDoiBoSungBoiValues = parseRelationshipCellValues_(finalPayload['Sửa đổi, bổ sung bởi'] || '');
-  suaDoiBoSungBoiValues.forEach(soHieuVanBanA => {
-    if (!map['Sửa đổi, bổ sung cho']) return;
-    const rowNum = findRowByValue_(sheetNhap, map['Số hiệu'], soHieuVanBanA);
-    if (rowNum < 2) return;
-    const targetCell = sheetNhap.getRange(rowNum, map['Sửa đổi, bổ sung cho']);
-    const currentCell = targetCell.getValue();
-    const values = parseRelationshipCellValues_(currentCell);
-    if (values.indexOf(currentSoHieu) !== -1) return;
-    values.push(currentSoHieu);
-    safeSetRelationshipValues_(targetCell, values, options || {});
-  });
+function appendReverseRelationship_(sheet, columns, rows, column, soHieu, key, separator) {
+  if (!rows.length) return { reason: 'TARGET_NOT_IN_INTAKE', message: 'Chưa có dòng đích tại VBQPPL_Nhap' };
+  if (rows.length > 1) return { reason: 'AMBIGUOUS_INTAKE_MATCH', message: 'Có nhiều dòng đích cùng số hiệu' };
+  if (!columns[column] || !columns[COL_TRANG_THAI_DUYET]) {
+    return { reason: 'TARGET_COLUMNS_UNAVAILABLE', message: 'Thiếu cột đích hoặc cột trạng thái duyệt' };
+  }
+  const cell = sheet.getRange(rows[0], columns[column]);
+  const current = String(cell.getValue() || '');
+  if (parseRelationshipCellValues_(current).some(value => normalizeDocNumberForMatch_(value) === key)) return {};
+  const statusCell = sheet.getRange(rows[0], columns[COL_TRANG_THAI_DUYET]);
+  const status = String(statusCell.getValue() || '').trim();
+  if (!isPendingIntakeStatus_(status)) {
+    return status
+      ? { reason: 'TARGET_STATUS_PROTECTED', message: 'Trạng thái đích: ' + status }
+      : { reason: 'TARGET_STATUS_UNKNOWN', message: 'Chưa xác nhận trạng thái dòng đích' };
+  }
+  if (cell.getFormula()) return { reason: 'TARGET_HAS_FORMULA', message: 'Ô đích có công thức' };
+  if (!isValueAllowedByValidation_(cell, soHieu)) {
+    return { reason: 'TARGET_VALIDATION_REJECTS_VALUE', message: 'Số hiệu chưa được phép trong ô đích' };
+  }
+  if (String(statusCell.getValue() || '').trim() !== status || String(cell.getValue() || '') !== current || cell.getFormula()) {
+    return { reason: 'TARGET_CHANGED', message: 'Dòng đích đã thay đổi trong lúc kiểm tra' };
+  }
+  cell.setValue(current.trim() ? current + separator + soHieu : soHieu);
+  return { updated: true };
 }
 
 function buildVbqpplIndex_(sheet) {
@@ -838,18 +895,18 @@ function applyMatchResultToPayload_(payload, matchResult, options) {
   return finalPayload;
 }
 
-function upsertToNhapSheet_(sheet, payload) {
-  const headerInfo = getHeaderInfo_(sheet);
+function upsertToNhapSheet_(sheet, payload, headerInfo, targetRow) {
   const headers = headerInfo.headers;
-  const headerMap = headerInfo.map;
-  if (!headerMap['Số hiệu']) throw new Error('Sheet VBQPPL_Nhap thiếu cột Số hiệu.');
   const soHieu = String(payload['Số hiệu'] || '').trim();
-  if (!soHieu) throw new Error('Payload thiếu Số hiệu.');
-
-  const targetRow = findRowByValue_(sheet, headerMap['Số hiệu'], soHieu);
   const newRowValues = headers.map(h => (payload[h] !== undefined ? payload[h] : ''));
   if (targetRow > 0) {
     const oldRowValues = sheet.getRange(targetRow, 1, 1, headers.length).getValues()[0];
+    const approvalCol = headerInfo.map[COL_TRANG_THAI_DUYET];
+    const status = String(oldRowValues[approvalCol - 1] || '').trim();
+    // Các dòng cũ chưa có giá trị trạng thái vẫn được cập nhật như trước.
+    if (!approvalCol || (status && !isPendingIntakeStatus_(status))) {
+      return skippedImportWriteResult_(soHieu, 'INTAKE_STATUS_PROTECTED', 'Trạng thái của dòng hiện tại không cho phép import tự động cập nhật.');
+    }
     const merged = headers.map((h, i) => {
       const oldV = oldRowValues[i], newV = newRowValues[i];
       const protectedCol = MANUAL_PROTECTED_COLUMNS.indexOf(h) !== -1;
