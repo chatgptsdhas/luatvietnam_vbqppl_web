@@ -27,6 +27,7 @@ const STATUS_KHONG_LIEN_QUAN = 'Không liên quan';
 const STATUS_CHO_KIEM_TRA = 'Chờ kiểm tra';
 const COL_TRANG_THAI_DUYET = 'Trạng thái duyệt';
 const COL_NGAY_CHUYEN_TRANG_THAI = 'Ngày chuyển trạng thái';
+const COL_RELATIONSHIP_NOTE = 'Ghi chú quan hệ pháp lý';
 const IRRELEVANT_RETENTION_DAYS = 90;
 /** =========================
  * SECURITY / TOKEN 
@@ -448,11 +449,14 @@ function apiTransferRecord_(payload) {
       return { ok: false, reason: 'duplicate', message: 'Văn bản này đã tồn tại trong sheet đích.' };
     }
 
+    const headersVbqppl = getHeaderInfo_(sheetVbqppl).headers;
+    const id = resolveDocumentId_(ss, sheetNhap, sheetVbqppl, soHieu, []);
+    if (id.code) return { ok: false, reason: id.code, message: id.message };
+
     // Bước 3. Chuyển
     const transferTime = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "dd/MM/yyyy HH:mm:ss");
     rowObj["Ngày chuyển trạng thái"] = transferTime;
-    const headersVbqppl = getHeaderInfo_(sheetVbqppl).headers;
-    const newRowData = headersVbqppl.map(h => rowObj[h] !== undefined ? rowObj[h] : '');
+    const newRowData = headersVbqppl.map(h => isDocumentIdHeader_(h) ? id.value : (rowObj[h] ?? ''));
     sheetVbqppl.appendRow(newRowData);
     const vbqpplRowNumber = sheetVbqppl.getLastRow();
 
@@ -645,23 +649,37 @@ function processPayload_(payload, luocDoData, options) {
       return { write_result: skippedImportWriteResult_(soHieu, 'AMBIGUOUS_INTAKE_MATCH', 'Có nhiều dòng trùng số hiệu trong VBQPPL_Nhap.') };
     }
     const targetRow = existing[0] || 0;
+    const approvalCol = headerInfo.map[COL_TRANG_THAI_DUYET];
+    if (!approvalCol) throw new Error('Sheet VBQPPL_Nhap thiếu cột Trạng thái duyệt.');
+    const oldRow = targetRow ? sheetNhap.getRange(targetRow, 1, 1, headerInfo.headers.length).getValues()[0] : [];
+    const status = String(oldRow[approvalCol - 1] || '').trim();
+    if (status && !isPendingIntakeStatus_(status)) {
+      const writeResult = skippedImportWriteResult_(soHieu, 'INTAKE_STATUS_PROTECTED', 'Trạng thái của dòng hiện tại không cho phép import tự động cập nhật.');
+      return { write_result: writeResult };
+    }
+
+    const id = resolveDocumentId_(ss, sheetNhap, sheetVbqppl, soHieu, documentIdsFromObject_(payload));
+    if (id.code) return { write_result: skippedImportWriteResult_(soHieu, id.code, id.message) };
 
     const vbqpplIndexInfo = buildVbqpplIndex_(sheetVbqppl);
     const matchResult = matchRelationships_(luocDoData, vbqpplIndexInfo.index);
-    const finalPayload = applyMatchResultToPayload_(payload, matchResult, options || {});
-    const writeResult = upsertToNhapSheet_(sheetNhap, finalPayload, headerInfo, targetRow);
-    if (writeResult.action === 'skipped') return { write_result: writeResult };
+    const basisCol = headerInfo.map['Gợi ý căn cứ pháp lý'];
+    const existingBasis = options?.update_only_blank_fields === true ? oldRow[basisCol - 1] : '';
+    const finalPayload = applyMatchResultToPayload_(payload, matchResult, options || {}, existingBasis);
+    documentIdHeaders_(finalPayload).forEach(h => delete finalPayload[h]);
+    finalPayload[WEBAPP_CONFIG.COL_ID] = id.value;
+    const writeResult = upsertToNhapSheet_(sheetNhap, finalPayload, headerInfo, targetRow, oldRow, options || {});
     // Dropdown quan hệ có thể tham chiếu cột Số hiệu. Đưa dòng mới vào nguồn trước khi xác thực.
     SpreadsheetApp.flush();
     const reverse = syncReverseGuidanceLinks_(sheetNhap, headerInfo.map, intakeRows, soHieu, matchResult.report, options || {});
     if (reverse.deferred.length) {
-      const noteCol = headerInfo.map['Ghi chú quan hệ pháp lý'];
+      const noteCol = headerInfo.map[COL_RELATIONSHIP_NOTE];
       const noteCell = noteCol ? sheetNhap.getRange(writeResult.row_number, noteCol) : null;
-      const existingNote = noteCell ? noteCell.getValue() : finalPayload['Ghi chú quan hệ pháp lý'];
+      const existingNote = noteCell ? noteCell.getValue() : finalPayload[COL_RELATIONSHIP_NOTE];
       const noteLines = reverse.deferred.map(item =>
         'Chờ cập nhật quan hệ ngược: ' + [item.so_hieu, item.column, item.message].join(' | '));
-      finalPayload['Ghi chú quan hệ pháp lý'] = uniqueList_(String(existingNote || '').split(/\r?\n/).concat(noteLines)).filter(Boolean).join('\n');
-      if (noteCell && finalPayload['Ghi chú quan hệ pháp lý'] !== existingNote) noteCell.setValue(finalPayload['Ghi chú quan hệ pháp lý']);
+      finalPayload[COL_RELATIONSHIP_NOTE] = mergeRelationshipNotes_(existingNote, noteLines.join('\n'));
+      if (noteCell && finalPayload[COL_RELATIONSHIP_NOTE] !== existingNote) noteCell.setValue(finalPayload[COL_RELATIONSHIP_NOTE]);
     }
     if (reverse.updated.length || reverse.deferred.length) SpreadsheetApp.flush();
     return { write_result: writeResult, matched_payload: finalPayload, match_report: matchResult.report,
@@ -769,11 +787,73 @@ function appendReverseRelationship_(sheet, columns, rows, column, soHieu, key, s
   return { updated: true };
 }
 
+function isDocumentIdHeader_(header) {
+  return String(header).trim().normalize('NFC').toUpperCase() === WEBAPP_CONFIG.COL_ID;
+}
+
+function documentIdHeaders_(record) {
+  return Object.keys(record).filter(isDocumentIdHeader_);
+}
+
+function documentIdsFromObject_(record) {
+  return documentIdHeaders_(record).map(h => String(record[h] ?? '').trim()).filter(Boolean);
+}
+
+function resolveDocumentId_(ss, intake, master, number, proposedIds) {
+  const numberKey = normalizeDocNumberForMatch_(number);
+  const assigned = new Map();
+  const otherIds = new Set();
+  function recordId(rawId, rawNumber) {
+    const id = String(rawId ?? '').trim();
+    if (!id) return;
+    const key = id.toUpperCase();
+    if (normalizeDocNumberForMatch_(rawNumber) === numberKey) {
+      if (!assigned.has(key)) assigned.set(key, id);
+    } else {
+      otherIds.add(key);
+    }
+  }
+
+  for (const sheet of [intake, master]) {
+    const header = getHeaderInfo_(sheet);
+    const idCol = header.headers.findIndex(isDocumentIdHeader_) + 1;
+    const numberCol = header.map[WEBAPP_CONFIG.COL_SO_HIEU];
+    if (!idCol || !numberCol) throw new Error('Thiếu cột định danh văn bản.');
+    const count = sheet.getLastRow() - 1;
+    if (count < 1) continue;
+    const ids = sheet.getRange(2, idCol, count, 1).getValues();
+    const numbers = sheet.getRange(2, numberCol, count, 1).getValues();
+    ids.forEach(([id], row) => recordId(id, numbers[row][0]));
+  }
+  const archive = ss.getSheetByName('VBQPPL_HetHieuLuc');
+  if (archive) {
+    const values = archive.getDataRange().getValues();
+    const originalCol = values[0].indexOf('Dữ liệu dòng gốc JSON');
+    const numberCol = values[0].indexOf('Số hiệu bị xử lý');
+    if (originalCol < 0 || numberCol < 0) throw new Error('Thiếu cột định danh văn bản hết hiệu lực.');
+    for (const row of values.slice(1)) {
+      if (!row[originalCol]) continue;
+      const original = JSON.parse(row[originalCol]);
+      for (const id of documentIdsFromObject_(original)) recordId(id, original[WEBAPP_CONFIG.COL_SO_HIEU] || row[numberCol]);
+    }
+  }
+
+  const proposals = new Set(proposedIds.map(id => id.toUpperCase()));
+  if (assigned.size > 1 || (!assigned.size && proposals.size > 1)) {
+    return { code: 'DOCUMENT_ID_AMBIGUOUS', message: 'Văn bản có nhiều ID nội bộ khác nhau. Cần đối chiếu thủ công.' };
+  }
+  const value = assigned.values().next().value || proposedIds[0] || '';
+  if (value && otherIds.has(value.toUpperCase())) {
+    return { code: 'DOCUMENT_ID_CONFLICT', message: 'ID nội bộ ' + value + ' đã gắn với văn bản khác. Cần đối chiếu thủ công.' };
+  }
+  return { value: value };
+}
+
 function buildVbqpplIndex_(sheet) {
   const values = sheet.getDataRange().getValues();
   if (values.length < 2) throw new Error('Sheet VBQPPL chưa có dữ liệu.');
   const headers = values[0].map(String);
-  const idColIndex = headers.indexOf(WEBAPP_CONFIG.COL_ID);
+  const idColIndex = headers.findIndex(isDocumentIdHeader_);
   const soHieuColIndex = headers.indexOf(WEBAPP_CONFIG.COL_SO_HIEU);
   if (idColIndex === -1) throw new Error('Thiếu cột: ' + WEBAPP_CONFIG.COL_ID);
   if (soHieuColIndex === -1) throw new Error('Thiếu cột: ' + WEBAPP_CONFIG.COL_SO_HIEU);
@@ -873,7 +953,19 @@ function normalizeRelationshipStatus_(value) {
   return (allowed.indexOf(text) !== -1) ? text : 'Đã gợi ý';
 }
 
-function applyMatchResultToPayload_(payload, matchResult, options) {
+function mergeRelationshipNotes_(existing, incoming) {
+  const original = String(existing ?? '');
+  const lines = new Set(original.split(/\r?\n/).map(line => line.trim()));
+  const additions = String(incoming ?? '').split(/\r?\n/).map(line => line.trim()).filter(line => {
+    if (!line || lines.has(line)) return false;
+    lines.add(line);
+    return true;
+  });
+  if (!additions.length) return original;
+  return original + (original && !original.endsWith('\n') ? '\n' : '') + additions.join('\n');
+}
+
+function applyMatchResultToPayload_(payload, matchResult, options, existingBasis) {
   const finalPayload = Object.assign({}, payload);
   let mode = String((options && options.relationship_value_mode) || 'so_hieu').toLowerCase();
   if (mode !== 'id_van_ban') mode = 'so_hieu';
@@ -888,34 +980,34 @@ function applyMatchResultToPayload_(payload, matchResult, options) {
   });
 
   finalPayload['Văn bản chưa có trong danh mục'] = (matchResult.missing_doc_numbers || []).join(', ');
-  const oldNote = String(finalPayload['Ghi chú quan hệ pháp lý'] || '').trim();
-  const extraNote = (matchResult.note_items || []).join('\n');
-  finalPayload['Ghi chú quan hệ pháp lý'] = [oldNote, extraNote].filter(Boolean).join('\n');
+  // Tránh bổ sung nhãn ngược chiều từ Lược đồ cho căn cứ đã ghi nhận.
+  const basisNumbers = new Set(parseRelationshipCellValues_(existingBasis).map(normalizeDocNumberForMatch_));
+  const guidancePrefix = 'Văn bản hướng dẫn - ';
+  const extraNote = (matchResult.note_items || []).filter(note =>
+    !note.startsWith(guidancePrefix) || !basisNumbers.has(normalizeDocNumberForMatch_(note.slice(guidancePrefix.length)))
+  ).join('\n');
+  finalPayload[COL_RELATIONSHIP_NOTE] = mergeRelationshipNotes_(finalPayload[COL_RELATIONSHIP_NOTE], extraNote);
   finalPayload['Trạng thái quan hệ pháp lý'] = normalizeRelationshipStatus_(finalPayload['Trạng thái quan hệ pháp lý']);
   return finalPayload;
 }
 
-function upsertToNhapSheet_(sheet, payload, headerInfo, targetRow) {
+function upsertToNhapSheet_(sheet, payload, headerInfo, targetRow, oldRowValues, options) {
   const headers = headerInfo.headers;
   const soHieu = String(payload['Số hiệu'] || '').trim();
-  const newRowValues = headers.map(h => (payload[h] !== undefined ? payload[h] : ''));
+  const newRowValues = headers.map(h => payload[isDocumentIdHeader_(h) ? WEBAPP_CONFIG.COL_ID : h] ?? '');
   if (targetRow > 0) {
-    const oldRowValues = sheet.getRange(targetRow, 1, 1, headers.length).getValues()[0];
-    const approvalCol = headerInfo.map[COL_TRANG_THAI_DUYET];
-    const status = String(oldRowValues[approvalCol - 1] || '').trim();
-    // Các dòng cũ chưa có giá trị trạng thái vẫn được cập nhật như trước.
-    if (!approvalCol || (status && !isPendingIntakeStatus_(status))) {
-      return skippedImportWriteResult_(soHieu, 'INTAKE_STATUS_PROTECTED', 'Trạng thái của dòng hiện tại không cho phép import tự động cập nhật.');
-    }
-    const merged = headers.map((h, i) => {
-      const oldV = oldRowValues[i], newV = newRowValues[i];
-      const protectedCol = MANUAL_PROTECTED_COLUMNS.indexOf(h) !== -1;
-      if (protectedCol && String(oldV || '').trim()) return oldV;
-      if (protectedCol && !String(newV || '').trim()) return oldV;
-      return newV;
+    headers.forEach((h, i) => {
+      const oldValue = oldRowValues[i];
+      const newValue = newRowValues[i];
+      if (!String(newValue).trim()) return;
+      const protectedCol = isDocumentIdHeader_(h) || MANUAL_PROTECTED_COLUMNS.includes(h);
+      const merged = h === COL_RELATIONSHIP_NOTE ? mergeRelationshipNotes_(oldValue, newValue) : newValue;
+      if (merged === oldValue) return;
+      if (h !== COL_RELATIONSHIP_NOTE && String(oldValue ?? '').trim() &&
+          (protectedCol || options.update_only_blank_fields === true)) return;
+      const cell = sheet.getRange(targetRow, i + 1);
+      if (!cell.getFormula()) cell.setValue(merged);
     });
-    sheet.getRange(targetRow, 1, 1, merged.length).setValues([merged]);
-    sheet.getRange(targetRow, 1, 1, merged.length).setFontWeight('normal');
     return { action: 'updated', row_number: targetRow, so_hieu: soHieu };
   }
   sheet.appendRow(newRowValues);
