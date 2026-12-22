@@ -8,7 +8,18 @@ Tài liệu này vừa là runbook tối thiểu, vừa là nơi ghi nhận tr�
 
 > Người quản trị phải cập nhật phần này sau mỗi lần deploy quan trọng.
 
-### Nghiệm thu VBQPPL ngày 22/12/2026
+### Bảo toàn ID nội bộ và kích hoạt 10 lĩnh vực ngày 22/12/2026
+
+- Apps Script chạy **v83** từ commit `7dc1d7bdd4b984a34ffc20b59e9b7844958b896e` qua [PR #22](https://github.com/chatgptsdhas/luatvietnam_vbqppl_web/pull/22). Đã đọc lại mã triển khai trên đúng Web App URL và xác minh phản hồi `SERVICE_TOKEN_INVALID` khi thiếu service token. Yêu cầu có service token và thiếu số hiệu trả `MISSING_SO_HIEU` trước khi ghi.
+- Backend nhận hai tên cột ID hiện có, bảo toàn ID đã cấp khi nhập lại và khi chuyển sang `VBQPPL`, từ chối ID trùng giữa hai văn bản. ID theo thứ tự lượt crawl chỉ xuất hiện trong báo cáo Python. Luồng ghi hằng ngày chỉ bổ sung ô dữ liệu còn trống, hợp nhất ghi chú pháp lý mới và bảo toàn ghi chú hoãn ghi ngược.
+- Chỉ bổ sung Thương mại - Quảng cáo, Field ID 51, bằng commit `49153700067ccdc4dfd205e8e486e4c86296c749` qua [PR #23](https://github.com/chatgptsdhas/luatvietnam_vbqppl_web/pull/23). Commit checkout dùng để nghiệm thu 10 lĩnh vực là `5d3c0a35a7ecc28fd4f335a4818ed26f2be0b0f3`.
+- Sau khi hợp nhất cả hai PR, Python đạt 135/135 và Node đạt 79/79. Dry-run 07–09 thu được 63 văn bản. Mô phỏng trên snapshot production bảo toàn 26 cột của 16 bản ghi, gồm `176/2026/TT-BTC` giữ `VB174` và `436/2026/NĐ-CP` giữ `VB175`.
+- Lần chạy production 14:47–14:59 giờ Việt Nam hoàn tất cả 07–09 và đạt kiểm định. Trong 63 ứng viên có 4 dòng mới, 3 lượt gặp lại hồ sơ đã nhập và 56 lượt bỏ qua vì dòng được bảo vệ. Đối chiếu sau chạy xác nhận cả 16 hồ sơ cũ giữ nguyên toàn bộ 26 cột, `VBQPPL` và `VBQPPL_HetHieuLuc` giữ nguyên dữ liệu. Bước 09 ghi cảnh báo về quan hệ pháp lý chưa có trong danh mục ở 6 văn bản.
+- Nghị định `444/2026/NĐ-CP` (LuatVietnam `461638`) có một bản ghi ở `VBQPPL_Nhap`, dòng 484, trạng thái `Chờ kiểm tra`, hiệu lực 01/02/2027. ID nội bộ để trống theo luồng ghi hằng ngày. Bằng chứng đối chiếu nằm tại `output/backfill/id-preservation-live-after-verification.json`.
+- Tác vụ `VBQPPL_ThuongMai_Weekly_ReadOnly` tiếp tục quét trượt 90 ngày cho Field ID 51 lúc **08:00 thứ Bảy** giờ Việt Nam ở chế độ chỉ đọc.
+- Khi cần rollback, tạm dừng ghi tự động trước khi trỏ deployment về **v82**. Xác minh lại phiên bản, đưa phạm vi về 9 lĩnh vực và chạy dry-run trên dữ liệu mới trước khi bật lại ghi. Bản nguồn v82 và cấu hình deployment gốc lưu ở `output/backfill/id-preservation-apps-script-release/`. Giữ các bản ghi Google Sheets đã nhập hợp lệ.
+
+### Mốc nghiệm thu ghi ngược trước khi kích hoạt 10 lĩnh vực ngày 22/12/2026
 
 - Backend đang chạy Apps Script **v82**, mã `15b13d50a6aee162df5224abf173b4dc75f36377`, đã hợp nhất qua [PR #20](https://github.com/chatgptsdhas/luatvietnam_vbqppl_web/pull/20). Checkout vận hành đã nhận merge commit `108231c54fdfc8c03efa2a195c3bd3835992e1d1`. Giữ deployment và Web App URL hiện hành. Bản nguồn trước deploy và thông số rollback **v81** lưu tại `output/backfill/official-apps-script-release/` trên máy vận hành.
 - Đã đối chiếu mã WebApp trong deployment v82 với commit đã duyệt. Yêu cầu `import_vbqppl_nhap` chỉ có token công khai bị trả `SERVICE_TOKEN_INVALID`. Yêu cầu với service token hợp lệ nhưng thiếu số hiệu trả `skipped / MISSING_SO_HIEU`. Luồng ghi ngược hoãn các dòng đích đã kiểm tra, không rõ trạng thái hoặc không thỏa điều kiện của ô, rồi ghi lý do vào ghi chú của dòng nguồn.
