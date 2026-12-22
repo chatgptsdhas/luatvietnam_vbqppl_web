@@ -8,6 +8,17 @@ Tài liệu này vừa là runbook tối thiểu, vừa là nơi ghi nhận tr�
 
 > Người quản trị phải cập nhật phần này sau mỗi lần deploy quan trọng.
 
+### Nghiệm thu VBQPPL ngày 22/12/2026
+
+- Backend đang chạy Apps Script **v82**, mã `15b13d50a6aee162df5224abf173b4dc75f36377`, đã hợp nhất qua [PR #20](https://github.com/chatgptsdhas/luatvietnam_vbqppl_web/pull/20). Checkout vận hành đã nhận merge commit `108231c54fdfc8c03efa2a195c3bd3835992e1d1`. Giữ deployment và Web App URL hiện hành. Bản nguồn trước deploy và thông số rollback **v81** lưu tại `output/backfill/official-apps-script-release/` trên máy vận hành.
+- Đã đối chiếu mã WebApp trong deployment v82 với commit đã duyệt. Yêu cầu `import_vbqppl_nhap` chỉ có token công khai bị trả `SERVICE_TOKEN_INVALID`. Yêu cầu với service token hợp lệ nhưng thiếu số hiệu trả `skipped / MISSING_SO_HIEU`. Luồng ghi ngược hoãn các dòng đích đã kiểm tra, không rõ trạng thái hoặc không thỏa điều kiện của ô, rồi ghi lý do vào ghi chú của dòng nguồn.
+- Sáu bản ghi mới đều ở `VBQPPL_Nhap`, trạng thái `Chờ kiểm tra`. `384/2026/NĐ-CP` (`VB187`, dòng 475) là ca thử. Dòng 169 của `75/2025/QH15` đã kiểm tra và dòng 314 của `36/2005/QH11` giữ nguyên; cả hai quan hệ hoãn có ghi chú. Sau đó thêm các dòng 476–480 theo thứ tự `436/2026/NĐ-CP` (`VB175`), `71/2026/TT-BCT` (`VB179`), `56/2026/TT-NHNN` (`VB184`), `390/2026/NĐ-CP` (`VB185`), `374/2026/NĐ-CP` (`VB189`). Đối chiếu cuối xác nhận đúng 16 định danh và 10 dòng đã import trước đó giữ nguyên toàn bộ 26 cột.
+- Pipeline định kỳ vẫn dùng **9 lĩnh vực**. Bước 07 chỉ đọc với 9 lĩnh vực trả 60 ứng viên, không trùng 16 văn bản. Bản vá thêm Field ID 51 ở commit `49153700067ccdc4dfd205e8e486e4c86296c749` vẫn nằm trên nhánh hotfix. Dry-run 07–09 trong checkout cô lập với 10 lĩnh vực xử lý 64 ứng viên, không có lỗi nghiêm trọng và không gọi Apps Script. Mô phỏng phát lại bằng backend đang triển khai cho thấy hai hồ sơ chờ kiểm tra `176/2026/TT-BTC` và `436/2026/NĐ-CP` sẽ bị xóa giá trị cột `ID Văn bản` (`VB174` và `VB175`) và thay ghi chú. Chưa hợp nhất hoặc kích hoạt bản vá 10 lĩnh vực. Trước khi bật, phải kiểm thử lại việc bảo toàn ID và ghi chú khi đầu vào bước 08 gặp bản ghi đã tồn tại.
+- `VBQPPL_ThuongMai_Weekly_ReadOnly` đã đăng ký, trạng thái `Ready`, lần chạy đầu **08:00 thứ Bảy 26/12/2026** giờ Việt Nam. Ca thử bằng cùng tài khoản chạy tác vụ trả mã `0`. Tác vụ đọc export bảng tính mới, quét trượt 90 ngày Field ID 51 và lưu riêng các danh sách thiếu và cần kiểm tra. Tác vụ kiểm tra lịch sản xuất, trạng thái task và lock trước khi chạy. Ca thử thấy 29 ứng viên, một văn bản thiếu (`444/2026/NĐ-CP`) và 16 văn bản cần kiểm tra. Không tự import từ tác vụ tuần.
+- Giữ các file cấu hình, launcher, trình đọc inventory và checkout đọc nguồn trong `output/backfill/` trên máy vận hành vì tác vụ Windows tham chiếu các đường dẫn đó. Biên nhận đăng ký, kết quả kiểm thử pipeline và báo cáo đối chiếu nằm cùng thư mục. Nếu cần rollback backend, trỏ đúng deployment về v81 và đọc lại phiên bản. Giữ nguyên các dòng Google Sheets đã import hợp lệ.
+
+### Mốc vận hành đã ghi nhận ngày 10/10/2026
+
 - Ngày xác nhận: `10/10/2026`
 - Repository: `chatgptsdhas/luatvietnam_vbqppl_web`
 - Production branch: `main`
