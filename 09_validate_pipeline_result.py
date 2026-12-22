@@ -630,6 +630,7 @@ def summarize_step08(step08_data: dict, request_debug_data: dict, config: dict) 
     sent_success_items = []
     sent_webapp_not_ok_items = []
     sent_webapp_skipped_items = []
+    sent_protected_items = []
     sent_without_match_report_items = []
     relationship_missing_items = []
 
@@ -654,9 +655,12 @@ def summarize_step08(step08_data: dict, request_debug_data: dict, config: dict) 
 
             if write_result.get("action") == "skipped":
                 copied = dict(item)
-                copied["_error"] = "Apps Script write_result.action = skipped."
                 copied["_reason_code"] = write_result.get("reason_code", "")
                 copied["_reason_message"] = write_result.get("reason_message", "")
+                if copied["_reason_code"] == "INTAKE_STATUS_PROTECTED":
+                    sent_protected_items.append(copied)
+                    continue
+                copied["_error"] = "Apps Script write_result.action = skipped."
                 sent_webapp_skipped_items.append(copied)
                 result_errors.append(copied)
                 continue
@@ -717,6 +721,7 @@ def summarize_step08(step08_data: dict, request_debug_data: dict, config: dict) 
         "sent_success_count": len(sent_success_items),
         "sent_webapp_not_ok_count": len(sent_webapp_not_ok_items),
         "sent_webapp_skipped_count": len(sent_webapp_skipped_items),
+        "sent_protected_count": len(sent_protected_items),
         "sent_without_match_report_count": len(sent_without_match_report_items),
         "relationship_missing_document_count": len(relationship_missing_items),
         "request_debug_rows_count": len(request_debug_rows),
@@ -726,6 +731,7 @@ def summarize_step08(step08_data: dict, request_debug_data: dict, config: dict) 
         "result_warnings": result_warnings,
         "sent_webapp_not_ok_items": sent_webapp_not_ok_items,
         "sent_webapp_skipped_items": sent_webapp_skipped_items,
+        "sent_protected_items": sent_protected_items,
         "sent_without_match_report_items": sent_without_match_report_items,
         "relationship_missing_items": relationship_missing_items,
     }
@@ -1112,6 +1118,7 @@ def write_reports(report: dict):
     lines.append(f"Sent success: {s8['sent_success_count']}")
     lines.append(f"Apps Script ok=false: {s8['sent_webapp_not_ok_count']}")
     lines.append(f"Apps Script skipped: {s8['sent_webapp_skipped_count']}")
+    lines.append(f"Dòng hiện có được bảo vệ: {s8['sent_protected_count']}")
     lines.append(f"Sent thiếu match_report: {s8['sent_without_match_report_count']}")
     lines.append(f"Văn bản có quan hệ chưa có trong danh mục: {s8['relationship_missing_document_count']}")
     lines.append(f"Request debug rows: {s8['request_debug_rows_count']}")

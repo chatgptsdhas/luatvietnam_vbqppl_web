@@ -1141,7 +1141,9 @@ def main():
                 continue
 
             luoc_do_payload = processed.get("luoc_do_payload", {"quan_he_phap_ly_theo_luoc_do": {}})
-            sent = send_to_apps_script(payload, luoc_do_payload, config, debug_save_request_body=debug_save_request_body)
+            # Số thứ tự của lượt crawl chỉ dùng trong báo cáo cục bộ.
+            write_payload = {**payload, "ID VĂN BẢN": ""}
+            sent = send_to_apps_script(write_payload, luoc_do_payload, config, debug_save_request_body=debug_save_request_body)
             if debug_save_request_body:
                 request_debug_rows.append(build_apps_script_debug_row(sent, idx))
             if sent.get("ok"):

@@ -157,8 +157,8 @@ function callDoPost(body) { const res = ctx.doPost(makeEvent(body)); return JSON
 function resetSheets() {
   Object.keys(ss.sheets).forEach(k => delete ss.sheets[k]);
   const nhap = ss.insertSheet('VBQPPL_Nhap');
-  nhap.appendRow(['Lĩnh vực', 'Mức độ tác động', 'Loại văn bản', 'Tên văn bản', 'Số hiệu', 'Link Văn bản', 'Bộ phận chủ trì', 'Trạng thái duyệt', 'Trạng thái xử lý', 'Ngày chuyển trạng thái']);
-  nhap.appendRow(['LV1', 'Cao', 'Thông tư', 'Văn bản test', '99/2026/TT-BNV', 'http://x', 'BP1', '', '', '']);
+  nhap.appendRow(['Lĩnh vực', 'Mức độ tác động', 'Loại văn bản', 'Tên văn bản', 'Số hiệu', 'Link Văn bản', 'Bộ phận chủ trì', 'Trạng thái duyệt', 'Trạng thái xử lý', 'Ngày chuyển trạng thái', 'ID Văn bản']);
+  nhap.appendRow(['LV1', 'Cao', 'Thông tư', 'Văn bản test', '99/2026/TT-BNV', 'http://x', 'BP1', '', '', '', 'VB174']);
   const vbqppl = ss.insertSheet('VBQPPL');
   vbqppl.appendRow(['ID VĂN BẢN', 'Lĩnh vực', 'Mức độ tác động', 'Loại văn bản', 'Tên văn bản', 'Số hiệu', 'Link Văn bản', 'Bộ phận chủ trì', 'Trạng thái duyệt', 'Trạng thái xử lý', 'Ngày chuyển trạng thái']);
   vbqppl.appendRow(['ID001', 'LV1', 'Cao', 'Thông tư', 'Văn bản gốc', '01/2020/TT-BNV', 'http://z', 'BP1', '', '', '']);
@@ -326,6 +326,21 @@ check("doPost('transfer_record') có admin_session hợp lệ (đăng nhập th�
   assert.strictEqual(login.ok, true, JSON.stringify(login));
   const res = callDoPost({ token: PUBLIC_TOKEN, admin_session: login.adminSession, action: 'transfer_record', payload: { row_number: 2 } });
   assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(ss.getSheetByName('VBQPPL').data[2][0], 'VB174');
+  assert.strictEqual(ss.getSheetByName('VBQPPL_Nhap').data[1][10], 'VB174');
+});
+
+check('transfer rejects an internal ID taken by another document before writing either sheet', () => {
+  resetSheets(); setupScriptProperties();
+  const master = ss.getSheetByName('VBQPPL');
+  const intake = ss.getSheetByName('VBQPPL_Nhap');
+  master.data[1][0] = 'vb174';
+  const before = JSON.stringify([master.data, intake.data]);
+  const login = callDoPost({ token: PUBLIC_TOKEN, action: 'verify_admin', payload: { password: 'P0AdminPass!' } });
+  const res = callDoPost({ token: PUBLIC_TOKEN, admin_session: login.adminSession, action: 'transfer_record', payload: { row_number: 2 } });
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.reason, 'DOCUMENT_ID_CONFLICT');
+  assert.strictEqual(JSON.stringify([master.data, intake.data]), before);
 });
 
 // ============================================================
@@ -368,7 +383,8 @@ check('request_planner_sync_envelope rejects paths outside the whitelist', () =>
 
 // Reuse doPost and the same sheet/lock mocks for the import regression.
 const intakeHeaders = ['Số hiệu', 'Loại văn bản', 'Tên văn bản', 'Link Văn bản', 'Trạng thái duyệt',
-  'Hướng dẫn thực hiện', 'Sửa đổi, bổ sung cho', 'Ghi chú quan hệ pháp lý', 'Căn cứ pháp lý', 'Sửa đổi, bổ sung bởi'];
+  'Hướng dẫn thực hiện', 'Sửa đổi, bổ sung cho', 'Ghi chú quan hệ pháp lý', 'Căn cứ pháp lý', 'Sửa đổi, bổ sung bởi',
+  'ID Văn bản', 'Lĩnh vực', 'Ngày hiệu lực', 'Gợi ý căn cứ pháp lý'];
 
 function importFixture(intakeRows, masterNumbers) {
   resetSheets();
@@ -394,6 +410,87 @@ function importBody(number, type, title, references = {}, url = 'https://luatvie
       'Trạng thái duyệt': 'Chờ kiểm tra' },
     luoc_do_data: { quan_he_phap_ly_theo_luoc_do: diagram }, options };
 }
+
+for (const [number, id, alias] of [['176/2026/TT-BTC', 'VB174', 'ID VĂN BẢN'], ['436/2026/NĐ-CP', 'VB175', 'ID Văn bản']]) {
+  check(number + ' preserves ' + id + ' across repeats with either ID alias and blank fields', () => {
+    const originalNote = 'Quan hệ đã xác minh\nChờ cập nhật quan hệ ngược: văn bản cũ';
+    const row = [...intakeRecord(number, 'Chờ kiểm tra', '', '', originalNote), id, 'Lĩnh vực đã chọn', '01/01/2027'];
+    const { intake } = importFixture([row], ['36/2005/QH11']);
+    const body = importBody(number, 'Nghị định', '', {}, '', { update_only_blank_fields: true });
+    Object.assign(body.payload, {
+      [alias]: 'VB999',
+      'Lĩnh vực': 'Lĩnh vực khác',
+      'Ngày hiệu lực': null,
+      'Ghi chú quan hệ pháp lý': ' Quan hệ đã xác minh \r\nGhi chú mới\nGhi chú mới',
+    });
+    for (let replay = 0; replay < 2; replay++) {
+      assert.strictEqual(callDoPost(body).result.write_result.action, 'updated');
+      assert.strictEqual(intake.getLastRow(), 2);
+      assert.deepStrictEqual(intake.data[1], [...row.slice(0, 7), originalNote + '\nGhi chú mới', ...row.slice(8)]);
+    }
+  });
+}
+
+check('both ID aliases can insert into a mixed-case intake header and an empty ID does not clear a stored ID', () => {
+  for (const alias of ['ID VĂN BẢN', 'ID Văn bản']) {
+    const { intake } = importFixture([], ['36/2005/QH11']);
+    const body = importBody('177/2026/TT-BTC', 'Thông tư', 'Thông tư kiểm thử');
+    body.payload[alias] = 'VB176';
+    assert.strictEqual(callDoPost(body).result.write_result.action, 'inserted');
+    assert.strictEqual(intake.data[1][10], 'VB176');
+    body.payload[alias] = ' ';
+    body.payload['Link Văn bản'] = '';
+    assert.strictEqual(callDoPost(body).result.write_result.action, 'updated');
+    assert.strictEqual(intake.data[1][10], 'VB176');
+    assert.strictEqual(intake.data[1][3], 'https://luatvietnam.vn/example.html');
+  }
+});
+
+check('daily replay keeps VB174 and omits a conflicting guidance label for a recorded legal basis', () => {
+  const number = '176/2026/TT-BTC';
+  const basis = '417/2026/NĐ-CP';
+  const newReference = '190/2026/TT-BTC';
+  const row = [...intakeRecord(number, 'Chờ kiểm tra'), 'VB174', '', '01/03/2027', basis];
+  const { intake } = importFixture([row], ['36/2005/QH11']);
+  const request = importBody(number, 'Thông tư', 'Thông tư thử', {'Văn bản hướng dẫn': [basis, newReference]},
+    'https://luatvietnam.vn/example.html', { update_only_blank_fields: true });
+  request.payload['ID VĂN BẢN'] = '';
+  assert.strictEqual(callDoPost(request).result.write_result.action, 'updated');
+  assert.strictEqual(intake.data[1][7], 'Văn bản hướng dẫn - ' + newReference);
+  assert.strictEqual(intake.data[1][10], 'VB174');
+  assert.strictEqual(intake.data[1][13], basis);
+});
+
+check('reserved IDs in either active sheet or archived document block import before writes or reverse links', () => {
+  const number = '177/2026/TT-BTC';
+  const basis = '36/2005/QH11';
+  for (const holder of ['intake', 'master', 'archive']) {
+    const { intake, master } = importFixture([intakeRecord(basis, 'Chờ kiểm tra')], [basis]);
+    if (holder === 'intake') intake.data[1][10] = 'VB174';
+    if (holder === 'master') master.data[1][0] = 'VB174';
+    if (holder === 'archive') {
+      const archive = ss.insertSheet('VBQPPL_HetHieuLuc');
+      archive.appendRow(['Số hiệu bị xử lý', 'Dữ liệu dòng gốc JSON']);
+      archive.appendRow([basis, JSON.stringify({ 'ID Văn bản': 'VB174', 'Số hiệu': basis })]);
+    }
+    const prior = JSON.stringify([intake.data, master.data]);
+    const body = importBody(number, 'Thông tư', 'Thông tư kiểm thử', { 'Văn bản căn cứ': [basis] });
+    body.payload['ID Văn bản'] = 'vb174';
+    const result = callDoPost(body).result.write_result;
+    assert.strictEqual(result.reason_code, 'DOCUMENT_ID_CONFLICT');
+    assert.strictEqual(JSON.stringify([intake.data, master.data]), prior);
+    assert.strictEqual(ss.getSheetByName('WEBAPP_DEBUG_LOG'), null);
+  }
+});
+
+check('two proposed aliases cannot silently pick an ID for an unassigned document', () => {
+  const { intake } = importFixture([], ['36/2005/QH11']);
+  const body = importBody('177/2026/TT-BTC', 'Thông tư', 'Thông tư kiểm thử');
+  body.payload['ID VĂN BẢN'] = 'VB174';
+  body.payload['ID Văn bản'] = 'VB175';
+  assert.strictEqual(callDoPost(body).result.write_result.reason_code, 'DOCUMENT_ID_AMBIGUOUS');
+  assert.strictEqual(intake.getLastRow(), 1);
+});
 
 for (const [number, type, targets] of [
   ['436/2026/NĐ-CP', 'Nghị định', [['143/2025/QH15', '']]],
