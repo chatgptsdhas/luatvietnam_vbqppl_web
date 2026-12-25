@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
-from get_token_browser import get_token
+from get_token_browser import GraphSessionExpired, get_token, invalidate_cached_token
 
 
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
@@ -119,10 +119,10 @@ def graph_request(
     print(f"{method} {path} -> {response.status_code}")
 
     if not response.ok:
-        print(f"Graph error status_code={response.status_code}")
-        print(response.text)
+        if response.status_code == 401:
+            invalidate_cached_token(token)
         raise requests.HTTPError(
-            f"{response.status_code} Client Error for {url}: {response.text}",
+            f"Microsoft Graph HTTP {response.status_code}",
             response=response,
         )
 
@@ -548,6 +548,7 @@ def create_planner_task_from_record(record: dict) -> dict:
     planner_web_url = ""
     rollback_result = None
     reused_existing = False
+    create_attempted = False
     try:
         token = get_token()
         next_response_due = resolve_next_response_due()
@@ -563,6 +564,7 @@ def create_planner_task_from_record(record: dict) -> dict:
             reused_existing = True
         else:
             try:
+                create_attempted = True
                 created_task = create_task(token, record)
             except Exception:
                 # A timeout after Graph accepted POST is indistinguishable from a
@@ -622,6 +624,10 @@ def create_planner_task_from_record(record: dict) -> dict:
     except Exception as exc:
         if task_id:
             rollback_result = delete_planner_task(task_id)
+        expired_before_create = not create_attempted and not task_id and (
+            isinstance(exc, GraphSessionExpired)
+            or isinstance(exc, requests.HTTPError) and exc.response is not None and exc.response.status_code == 401
+        )
         return {
             "ok": False,
             "task_id": task_id,
@@ -631,6 +637,7 @@ def create_planner_task_from_record(record: dict) -> dict:
             "reused_existing": reused_existing,
             "message": str(exc),
             "rollback_result": rollback_result,
+            "error_code": "GRAPH_SESSION_EXPIRED" if expired_before_create else "",
         }
 
 

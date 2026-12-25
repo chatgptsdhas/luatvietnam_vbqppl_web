@@ -7,6 +7,8 @@ __pycache__/
 apps_script/.clasp.json
 config/browser_session.json
 config/browser_session_*.json
+config/browser_session*.json.lock
+config/browser_session*.json.*.tmp
 
 # ===== P0 security hardening additions =====
 
