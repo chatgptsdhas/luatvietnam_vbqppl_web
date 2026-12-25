@@ -10,12 +10,12 @@ Tài liệu này vừa là runbook tối thiểu, vừa là nơi ghi nhận tr�
 
 ### Biên bản nghiệm thu Giai đoạn 3 ngày 25/12/2026
 
-**Trạng thái:** Đã hoàn tất các phép kiểm tra kỹ thuật trước triển khai, đang chờ audit Script Properties P0 trong Apps Script Editor. Chưa hợp nhất vào `main`, chưa đổi checkout vận hành, chưa restart Planner Sync Server, chưa phát hành Dashboard và chưa đăng ký lịch giám sát production.
+**Trạng thái tại thời điểm duyệt triển khai:** Kiểm tra trước triển khai đã đạt. Audit Script Properties P0 do quản trị viên cung cấp ngày 25/12/2026 xác nhận đủ 10/10 property hợp lệ. Các hạng mục vận hành production được ghi theo bằng chứng ở các bước tiếp theo.
 
 | Mã | Kết quả | Bằng chứng |
 | --- | --- | --- |
 | NT01 | Đạt | Bản vá 14 file áp dụng được trên HEAD `578b27f10a503934539350bcb8d689a4a04af4ef`. Checkout vận hành không có thay đổi tracked ngoài HEAD. Đã sao lưu mã nguồn tracked, XML của `HAS_Planner_Sync_Server` và `HAS_VBQPPL_Notification`, log Planner, thông tin phiên bản và checksum. |
-| NT02 | Chờ audit P0 | 151 kiểm thử Python, 100 subtest, 79 kiểm thử Node và quét secret đã qua. Production từ chối `transfer_record`, `update_record`, `request_planner_sync_envelope` thiếu admin session với HTTP 401 và từ chối `update_vbqppl_record` qua proxy với HTTP 403. Apps Script v83 có `Security.js` và `WebApp.js` khớp Git HEAD. Không có deployment kiểu API executable. Quản trị viên cần chạy `runAuditP0ScriptProperties` trong Editor và xác nhận `ok=true`, 10 hợp lệ, 0 thiếu, 0 sai. Luồng ghi có quyền được kiểm thử bằng mô phỏng theo giới hạn chỉ đọc trên production. |
+| NT02 | Đạt | Audit ngày 25/12/2026 do quản trị viên cung cấp: `ok=true`, `configured=10`, `missing=0`, `invalid=0`. Kết luận “OK: đủ 10/10 Script Properties, cấu hình hợp lệ.” 151 kiểm thử Python, 100 subtest, 79 kiểm thử Node và quét secret đã qua. Production từ chối `transfer_record`, `update_record`, `request_planner_sync_envelope` thiếu admin session với HTTP 401 và từ chối `update_vbqppl_record` qua proxy với HTTP 403. `Security.js` và `WebApp.js` của Apps Script v83 khớp Git HEAD. Luồng ghi có quyền được kiểm thử bằng mô phỏng. |
 | NT03 | Đạt trong nghiệm thu cô lập | Phiên lưu production ban đầu trả `SESSION_EXPIRED`. Sau khi đăng nhập lại qua CLI chuẩn vào vùng nghiệm thu, hai yêu cầu HMAC qua server ứng viên trả `HEALTHY` bằng phiên headless và đọc đúng plan. SHA-256 của file phiên production giữ nguyên. Cần xác minh lại lúc đưa phiên đã nghiệm thu vào vận hành. |
 | NT04 | Đạt | BurntToast 1.1.0 chạy đúng tài khoản và phiên desktop của Planner Sync Server. Notification Center giữ đúng hai Toast TEST theo mã `GD3NT07c94a-1` và `GD3NT07c94a-2`. |
 | NT05 | Đạt | Lượt đầu khỏe khởi tạo trạng thái. Lỗi hết hạn phát một Toast, lỗi lặp không phát thêm, phục hồi phát một Toast, khỏe lặp không phát thêm. |
