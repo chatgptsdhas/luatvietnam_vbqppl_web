@@ -26,6 +26,7 @@ SYNC_SCRIPT_PATH = PROJECT_DIR / "11_sync_webapp_to_planner.py"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 SERVICE_VERSION = "1.1.0-p0"
+GRAPH_PROBE_PATH = "/graph-session-status"
 
 # P0: đã bỏ "null" khỏi danh sách mặc định — Origin "null" (file:// hoặc sandbox iframe) không
 # còn được coi là hợp lệ theo mặc định. Xem PLANNER_SYNC_ALLOWED_ORIGINS trong .env để tùy biến.
@@ -106,6 +107,10 @@ def get_shared_secret() -> str:
     return os.getenv("PLANNER_SYNC_SHARED_SECRET", "")
 
 
+def graph_monitor_enabled() -> bool:
+    return os.getenv("PLANNER_GRAPH_MONITOR_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def get_max_body_bytes() -> int:
     try:
         return int(os.getenv("PLANNER_SYNC_MAX_BODY_BYTES", str(DEFAULT_MAX_BODY_BYTES)))
@@ -174,7 +179,7 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
     def write_internal_error(self, correlation_id: str, exc: Exception) -> None:
         # P0: KHÔNG bao giờ trả stack trace / đường dẫn file / biến môi trường ra client.
         # Chi tiết chỉ ghi server-side qua log_event (không chứa secret/signature).
-        log_event("INTERNAL_ERROR", path=self.path, correlation_id=correlation_id, detail=str(exc))
+        log_event("INTERNAL_ERROR", path=self.path, correlation_id=correlation_id, error_type=type(exc).__name__)
         self.write_json(
             HTTPStatus.INTERNAL_SERVER_ERROR,
             {
@@ -289,6 +294,9 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
     # ---- HTTP verbs ----
 
     def do_OPTIONS(self) -> None:
+        if self.path == GRAPH_PROBE_PATH:
+            self.write_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Local request only."})
+            return
         if not is_origin_allowed(self.headers.get("Origin")):
             self.write_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Origin is not allowed."})
             return
@@ -311,6 +319,9 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:
+        if self.path == GRAPH_PROBE_PATH and graph_monitor_enabled():
+            self.handle_graph_session_status()
+            return
         if self.path == "/delete-planner-task":
             self.handle_delete_planner_task()
             return
@@ -320,6 +331,27 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             return
 
         self.handle_sync_webapp_to_planner()
+
+    def handle_graph_session_status(self) -> None:
+        correlation_id = uuid.uuid4().hex
+        try:
+            if self.client_address[0] not in {"127.0.0.1", "::1"} or self.headers.get("Origin") is not None:
+                raise SecurityValidationError("LOCAL_REQUEST_REQUIRED", "Local request only.", 403)
+            self.check_content_type()
+            raw_body = self.read_raw_body()
+            self.verify_signed_request(raw_body)
+            if self.parse_json_body(raw_body):
+                raise SecurityValidationError("INVALID_JSON_BODY", "Expected an empty JSON object.", 400)
+            from planner_graph_monitor import probe_graph
+
+            status = probe_graph()
+            log_event("GRAPH_SESSION_PROBE", status=status, correlation_id=correlation_id)
+            self.write_json(HTTPStatus.OK, {"status": status, "correlationId": correlation_id})
+        except SecurityValidationError as exc:
+            self.discard_unread_request_body()
+            self.write_security_error(correlation_id, exc)
+        except Exception as exc:
+            self.write_internal_error(correlation_id, exc)
 
     def handle_sync_webapp_to_planner(self) -> None:
         correlation_id = uuid.uuid4().hex
@@ -346,12 +378,31 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
                 else:
                     summary = module.sync_webapp_to_planner(limit=limit, dry_run=dry_run)
 
+            error_code = ""
+            public_summary = dict(summary)
+            if summary.get("failed_items"):
+                public_failures = []
+                for failure in summary["failed_items"]:
+                    failure_code = failure.get("error_code")
+                    if (failure_code == "GRAPH_SESSION_EXPIRED" and not failure.get("task_id")
+                            and (target_row_number or so_hieu) and not summary.get("created_tasks")):
+                        error_code = failure_code
+                    message = failure.get("message")
+                    public_failures.append({
+                        "row_number": failure.get("row_number"), "task_id": failure.get("task_id", ""),
+                        "message": message if message in {"WRITEBACK_UNCONFIRMED", "SYNC_MARKER_UNCONFIRMED",
+                                                          "EXISTING_TASK_REQUIRES_RECONCILIATION"}
+                        else "Planner sync failed.",
+                    })
+                public_summary["failed_items"] = public_failures
+                log_event("PLANNER_SYNC_FAILED", code=error_code or "SYNC_FAILED", correlation_id=correlation_id)
             self.write_json(
                 HTTPStatus.OK,
                 {
                     "ok": bool(summary.get("ok")),
                     "message": "Planner sync completed." if summary.get("ok") else "Planner sync failed.",
-                    "summary": summary,
+                    "summary": public_summary,
+                    "error_code": error_code,
                     "created_tasks": int(summary.get("created_tasks", 0) or 0),
                     "failed_records": int(summary.get("failed_records", 0) or 0),
                     "skip_reason": summary.get("skip_reason", ""),

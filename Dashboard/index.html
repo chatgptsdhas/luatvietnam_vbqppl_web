@@ -6707,7 +6707,16 @@
     // =====================================================================
     function getPlannerSyncSkipMessage(result) {
         const summary = result?.summary || {};
-        return summary.raw_skip_reason || summary.skip_reason || result?.raw_skip_reason || result?.skip_reason || 'Không có record đủ điều kiện để tạo task.';
+        switch (summary.skip_reason || result?.skip_reason) {
+            case 'before_create_from_date': return 'Văn bản nằm trước mốc tạo nhiệm vụ Planner.';
+            case 'missing_create_date':
+            case 'invalid_create_date': return 'Chưa xác định được ngày chuyển để tạo nhiệm vụ Planner.';
+            case 'has_planner_task_id': return 'Văn bản đã có nhiệm vụ Planner.';
+            case 'deleted_planner_task': return 'Nhiệm vụ Planner của văn bản đã được xóa.';
+            case 'missing_required_field': return 'Văn bản còn thiếu thông tin để tạo nhiệm vụ Planner.';
+            case 'status_not_eligible': return 'Trạng thái văn bản chưa cho phép tạo nhiệm vụ Planner.';
+            default: return 'Văn bản không đủ điều kiện tạo nhiệm vụ Planner.';
+        }
     }
 
     // Apps Script ký envelope sau khi tự xác thực admin session. Frontend chỉ chuyển
@@ -6763,9 +6772,8 @@
         try {
             envelope = await fetchPlannerSyncEnvelope_('/sync-webapp-to-planner', payload);
         } catch (envelopeError) {
-            console.warn('[Planner sync] Không lấy được envelope từ Apps Script:', envelopeError);
-            const message = envelopeError.message || String(envelopeError);
-            showToast('Chưa tạo task Planner', `Văn bản đã chuyển vào VBQPPL nhưng không lấy được yêu cầu đồng bộ: ${escapeHtml(message)}`, 'warning');
+            const message = 'Văn bản đã được chuyển thành công. Chưa gửi được yêu cầu đồng bộ Planner.';
+            showToast('Chưa tạo task Planner', message, 'warning');
             return { ok: false, message: message };
         }
 
@@ -6782,32 +6790,29 @@
                 body: envelope.body
             });
         } catch (networkError) {
-            console.warn('[Planner sync] Không kết nối được Planner Sync Server:', networkError);
             showToast('Chưa tạo task Planner', PLANNER_SYNC_DOWN_MESSAGE, 'warning');
             return { ok: false, network_error: true };
         }
 
-        try {
-            const result = await response.json().catch(() => ({}));
-            if (!response.ok || !result.ok) {
-                throw new Error(result.message || `HTTP ${response.status}`);
-            }
-            const summary = result.summary || {};
-            const createdTasks = Number(result.created_tasks || summary.created_tasks || 0);
-            const reusedExisting = Boolean(result.reused_existing || summary.reused_existing);
-            if (createdTasks > 0) {
-                showToast('Đã tạo task Planner', `Task cho <strong>${escapeHtml(payload.so_hieu || soHieu || '')}</strong> đã được tạo.`, 'success');
-            } else if (reusedExisting) {
-                showToast('Task Planner đã có', `Task cho <strong>${escapeHtml(payload.so_hieu || soHieu || '')}</strong> đã tồn tại và đã được đồng bộ.`, 'success');
-            } else {
-                showToast('Chưa tạo task Planner', escapeHtml(getPlannerSyncSkipMessage(result)), 'warning');
-            }
-            return result;
-        } catch (error) {
-            console.warn('[Planner sync] Lỗi xử lý phản hồi từ Planner Sync Server:', error);
-            showToast('Chưa tạo task Planner', `Văn bản đã chuyển vào VBQPPL nhưng đồng bộ Planner gặp lỗi: ${escapeHtml(error.message || String(error))}`, 'warning');
-            return { ok: false, message: error.message || String(error) };
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result?.ok) {
+            const message = result?.error_code === 'GRAPH_SESSION_EXPIRED'
+                ? 'Văn bản đã được chuyển thành công. Chưa tạo được nhiệm vụ Planner do phiên kết nối Microsoft hết hạn.'
+                : 'Văn bản đã được chuyển thành công. Chưa xác nhận được kết quả đồng bộ Planner.';
+            showToast('Chưa tạo task Planner', message, 'warning');
+            return { ok: false, message: message };
         }
+        const summary = result.summary || {};
+        const createdTasks = Number(result.created_tasks || summary.created_tasks || 0);
+        const reusedExisting = Boolean(result.reused_existing || summary.reused_existing);
+        if (createdTasks > 0) {
+            showToast('Đã tạo task Planner', `Task cho <strong>${escapeHtml(payload.so_hieu || soHieu || '')}</strong> đã được tạo.`, 'success');
+        } else if (reusedExisting) {
+            showToast('Task Planner đã có', `Task cho <strong>${escapeHtml(payload.so_hieu || soHieu || '')}</strong> đã tồn tại và đã được đồng bộ.`, 'success');
+        } else {
+            showToast('Chưa tạo task Planner', escapeHtml(getPlannerSyncSkipMessage(result)), 'warning');
+        }
+        return result;
     }
 
     async function transferRow(rowNumber, soHieu) {

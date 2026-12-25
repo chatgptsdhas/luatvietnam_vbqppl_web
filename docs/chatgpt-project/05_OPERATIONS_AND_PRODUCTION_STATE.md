@@ -8,6 +8,34 @@ Tài liệu này vừa là runbook tối thiểu, vừa là nơi ghi nhận tr�
 
 > Người quản trị phải cập nhật phần này sau mỗi lần deploy quan trọng.
 
+### Biên bản nghiệm thu Giai đoạn 3 ngày 25/12/2026
+
+**Trạng thái:** Đã hoàn tất các phép kiểm tra kỹ thuật trước triển khai, đang chờ audit Script Properties P0 trong Apps Script Editor. Chưa hợp nhất vào `main`, chưa đổi checkout vận hành, chưa restart Planner Sync Server, chưa phát hành Dashboard và chưa đăng ký lịch giám sát production.
+
+| Mã | Kết quả | Bằng chứng |
+| --- | --- | --- |
+| NT01 | Đạt | Bản vá 14 file áp dụng được trên HEAD `578b27f10a503934539350bcb8d689a4a04af4ef`. Checkout vận hành không có thay đổi tracked ngoài HEAD. Đã sao lưu mã nguồn tracked, XML của `HAS_Planner_Sync_Server` và `HAS_VBQPPL_Notification`, log Planner, thông tin phiên bản và checksum. |
+| NT02 | Chờ audit P0 | 151 kiểm thử Python, 100 subtest, 79 kiểm thử Node và quét secret đã qua. Production từ chối `transfer_record`, `update_record`, `request_planner_sync_envelope` thiếu admin session với HTTP 401 và từ chối `update_vbqppl_record` qua proxy với HTTP 403. Apps Script v83 có `Security.js` và `WebApp.js` khớp Git HEAD. Không có deployment kiểu API executable. Quản trị viên cần chạy `runAuditP0ScriptProperties` trong Editor và xác nhận `ok=true`, 10 hợp lệ, 0 thiếu, 0 sai. Luồng ghi có quyền được kiểm thử bằng mô phỏng theo giới hạn chỉ đọc trên production. |
+| NT03 | Đạt trong nghiệm thu cô lập | Phiên lưu production ban đầu trả `SESSION_EXPIRED`. Sau khi đăng nhập lại qua CLI chuẩn vào vùng nghiệm thu, hai yêu cầu HMAC qua server ứng viên trả `HEALTHY` bằng phiên headless và đọc đúng plan. SHA-256 của file phiên production giữ nguyên. Cần xác minh lại lúc đưa phiên đã nghiệm thu vào vận hành. |
+| NT04 | Đạt | BurntToast 1.1.0 chạy đúng tài khoản và phiên desktop của Planner Sync Server. Notification Center giữ đúng hai Toast TEST theo mã `GD3NT07c94a-1` và `GD3NT07c94a-2`. |
+| NT05 | Đạt | Lượt đầu khỏe khởi tạo trạng thái. Lỗi hết hạn phát một Toast, lỗi lặp không phát thêm, phục hồi phát một Toast, khỏe lặp không phát thêm. |
+| NT06 | Đạt | Lỗi thiếu quyền, HTTP 429, Graph 5xx, lỗi kết nối và server cục bộ không phản hồi được mô phỏng. Không thu hồi phiên Microsoft để tạo lỗi. |
+| NT07 | Đạt | Dấu vân tay trước và sau của dữ liệu 214 dòng `VBQPPL` khớp. Task VB180 giữ ID `rSVT43ZmIkOjUbYbXK4n5MkAI24O`. Phép nghiệm thu Graph chỉ đọc plan hoặc task; không chạy thao tác ghi Sheets hoặc Planner. |
+| NT08 | Chưa thực hiện | GitHub `main` và checkout production ở `578b27f10a503934539350bcb8d689a4a04af4ef`. Dashboard Vercel HTTP 200 và HTML khớp từng byte với commit này, SHA-256 `6a476173826b4efd93b877aa218a3204b2badce30d74dbcaa929ae185b54fffa`. Server production vẫn trả `/health` phiên bản `1.1.0-p0`; Apps Script v83. |
+| NT09 | Đạt cấu hình, chưa đăng ký | `-WhatIf` và đối tượng Task Scheduler xác nhận chu kỳ `PT30M`, lặp vô hạn, đăng ký ở trạng thái Disabled. Chưa có `HAS_Planner_Graph_Monitor` trong Task Scheduler. |
+| NT10 | Chưa thực hiện | Chưa có lần chạy gần nhất hoặc tiếp theo của `HAS_Planner_Graph_Monitor`. Chỉ kích hoạt sau khi audit P0 đạt, GitHub CI qua và phép đọc từ Planner Sync Server production đã được xác nhận. |
+
+Bằng chứng cục bộ nằm tại `output/backfill/vbqppl-gd3-acceptance-20261225/`. Bản sao rollback nằm trong thư mục `rollback/` và không chứa file phiên hay `.env`. SHA-256 của gói mã nguồn là `CC75FBD3B57877D53809F0A1448A05FC8079FFDADF24E2DEF7BEFCE4AE44761C`. Trước đợt nghiệm thu, `HAS_Planner_Sync_Server` chạy từ 08:02:02, `LastTaskResult=0x00041301`, không có lịch giờ cố định kế tiếp. Tác vụ thông báo hiện có vẫn dùng cấu hình riêng.
+
+Khi được phép triển khai, hợp nhất qua pull request có CI đạt, cập nhật checkout, xác minh lại phiên Microsoft bằng cơ chế Graph Explorer hiện tại, rồi chỉ restart `HAS_Planner_Sync_Server`. Xác nhận Dashboard và Graph trước khi bật lịch. Nếu phải rollback sau khi triển khai, tắt riêng `HAS_Planner_Graph_Monitor`, tắt cờ probe, khôi phục checkout và Dashboard về mốc NT08, rồi xác nhận lại `/health`. Giữ nguyên dữ liệu nghiệp vụ, file phiên và bằng chứng nghiệm thu.
+
+### Nghiệm thu phục hồi Planner cho VB180 ngày 25/12/2026
+
+- `27/2026/QH16`, ID `VB180`, chuyển từ `VBQPPL_Nhap` dòng 465 vào `VBQPPL` dòng 215 lúc 08:42:19 giờ Việt Nam. `WEBAPP_DEBUG_LOG` dòng 5025–5027 ghi chuyển thành công, xin envelope và đọc bản ghi đích. Log Planner Sync Server xác nhận phiên Graph Explorer hết hạn trước bước Graph và trước khi ghi liên kết. Bản sao log trước xử lý nằm trong `logs/planner_sync_server.incident-VB180.20261225-091402.snapshot.log`, SHA-256 `E42CD6D2C33C71E5917D1B179CD747CB6970077978392CEAD951B792B7F1EF4E`.
+- Phiên được xác thực lại bằng Graph Explorer. Dry-run xác nhận VB180 đủ điều kiện theo `PLANNER_CREATE_FROM_DATE=13/05/2026`. Lượt đọc đầy đủ ban đầu có 293 task và không có task khớp. Sau khi tạo, Graph trả `429` trong lượt kiểm tra lại. Task được giữ để đối soát. Lượt kiểm tra hoàn tất đọc 294 task cùng chi tiết, không có `@odata.nextLink` và chỉ tìm thấy task `rSVT43ZmIkOjUbYbXK4n5MkAI24O` khớp VB180.
+- `WEBAPP_DEBUG_LOG` dòng 5061–5062 xác nhận đúng một lần `update_vbqppl_record` vào dòng 215 lúc 09:42:38–09:42:39, correlation ID `1f772a29-9923-4237-86d3-0a362b495eb2`. Graph, Sheets và API Dashboard trả cùng Task ID. Trạng thái `Đã tạo task Planner`, bucket `H.A.S – THEO DÕI VÀ THỰC THI VBQPPL`, hai người thực hiện theo cấu hình, checklist `Phân tích sơ bộ`, link văn bản, hạn `30/12/2026` lúc 17:00 giờ Việt Nam và dấu xác nhận ghi ngược đã được kiểm tra.
+- Giai đoạn 3 bổ sung giám sát phiên sau nghiệm thu riêng, theo [runbook giám sát Microsoft Graph](../GRAPH_SESSION_MONITORING.md).
+
 ### Bảo toàn ID nội bộ và kích hoạt 10 lĩnh vực ngày 22/12/2026
 
 - Apps Script chạy **v83** từ commit `7dc1d7bdd4b984a34ffc20b59e9b7844958b896e` qua [PR #22](https://github.com/chatgptsdhas/luatvietnam_vbqppl_web/pull/22). Đã đọc lại mã triển khai trên đúng Web App URL và xác minh phản hồi `SERVICE_TOKEN_INVALID` khi thiếu service token. Yêu cầu có service token và thiếu số hiệu trả `MISSING_SO_HIEU` trước khi ghi.
