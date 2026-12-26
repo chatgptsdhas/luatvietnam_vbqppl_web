@@ -13,7 +13,7 @@
 
 Option Explicit
 
-Dim fso, shell, scriptDir, batPath
+Dim fso, shell, scriptDir, batPath, exitCode
 
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set shell = CreateObject("WScript.Shell")
@@ -24,4 +24,5 @@ batPath = scriptDir & "\run_planner_sync_server_hidden.bat"
 shell.CurrentDirectory = scriptDir
 
 ' windowStyle 0 = an hoan toan (khong minimized, khong flash), True = doi tien trinh con ket thuc
-shell.Run """" & batPath & """", 0, True
+exitCode = shell.Run("""" & batPath & """", 0, True)
+WScript.Quit exitCode

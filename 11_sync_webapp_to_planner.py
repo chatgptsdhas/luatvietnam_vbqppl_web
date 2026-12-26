@@ -417,6 +417,7 @@ def sync_record_to_planner(record: dict) -> tuple[dict | None, dict | None]:
             **failure,
             "message": task_result.get("message", "create_planner_task_from_record failed"),
             "rollback_result": task_result.get("rollback_result"),
+            "error_code": task_result.get("error_code", ""),
         }
 
     update_result = None
