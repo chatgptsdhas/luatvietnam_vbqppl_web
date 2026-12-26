@@ -15,10 +15,13 @@ import base64
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
+from local_runtime_files import FileBusyError, lock_runtime_file, replace_runtime_json
 
 
 def _setup_utf8() -> None:
@@ -32,7 +35,7 @@ def _setup_utf8() -> None:
 
 
 _setup_utf8()
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 load_dotenv()
@@ -42,7 +45,21 @@ BROWSER_SESSION_PATH = Path(os.getenv("BROWSER_SESSION_PATH", "config/browser_se
 RUN_AS_EMAIL = os.getenv("PLANNER_RUN_AS_EMAIL", "legal@has.edu.vn")
 BROWSER_HEADLESS = os.getenv("BROWSER_HEADLESS", "true").strip().lower() not in {"0", "false", "no", "off"}
 MIN_TOKEN_LIFETIME_SECONDS = 300
-_token_cache: dict[str, str] = {}
+INTERACTIVE_LOGIN_TIMEOUT_SECONDS = 600
+GRAPH_AUDIENCES = {"https://graph.microsoft.com", "00000003-0000-0000-c000-000000000000"}
+_token_cache: dict[Path, tuple[tuple[int, int, int], str]] = {}
+_cache_lock = threading.Lock()
+
+
+class GraphTokenError(RuntimeError):
+    def __init__(self, status: str):
+        self.status = status
+        super().__init__(status)
+
+
+class GraphSessionExpired(GraphTokenError):
+    def __init__(self):
+        super().__init__("SESSION_EXPIRED")
 
 
 def _get_session_path(login_hint: str) -> Path:
@@ -64,7 +81,8 @@ def _decode_jwt_payload(token: str) -> dict:
         payload = token.split(".")[1]
         payload += "=" * (-len(payload) % 4)
         decoded = base64.urlsafe_b64decode(payload.encode("ascii"))
-        return json.loads(decoded.decode("utf-8"))
+        payload = json.loads(decoded.decode("utf-8"))
+        return payload if isinstance(payload, dict) else {}
     except Exception:
         return {}
 
@@ -107,97 +125,222 @@ def _read_token_from_localstorage(page) -> str:
     ) or ""
 
 
-def get_token(login_hint: str = "") -> str:
-    """
-    Trả về Microsoft Graph access token hợp lệ cho account chỉ định.
-    Nếu login_hint rỗng hoặc là PLANNER_RUN_AS_EMAIL, dùng session mặc định.
-    Mỗi account có session file riêng để refresh độc lập.
-    """
-    global _token_cache
+def _session_revision(path: Path) -> tuple[int, int, int] | None:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
-    cache_key = login_hint.lower().strip()
-    if _token_has_min_lifetime(_token_cache.get(cache_key, "")):
-        return _token_cache[cache_key]
 
-    session_path = _get_session_path(login_hint)
-    display_account = login_hint.strip() if login_hint.strip() else RUN_AS_EMAIL
+def _cached_token(path: Path) -> str:
+    with _cache_lock:
+        entry = _token_cache.get(path)
+        if entry and entry[0] == _session_revision(path) and _token_has_min_lifetime(entry[1]):
+            return entry[1]
+        _token_cache.pop(path, None)
+    return ""
+
+
+def invalidate_cached_token(token: str, login_hint: str = "") -> None:
+    path = _get_session_path(login_hint).resolve()
+    with _cache_lock:
+        entry = _token_cache.get(path)
+        if entry and entry[1] == token:
+            _token_cache.pop(path, None)
+
+
+def _browser_http_error(status: int) -> str:
+    if status == 403:
+        return "PERMISSION_DENIED"
+    if status == 429:
+        return "RATE_LIMITED"
+    if status >= 500:
+        return "GRAPH_SERVER_ERROR"
+    return ""
+
+
+def _await_verified_token(page, captured: list[str], validate, deadline: float) -> str:
+    checked: set[str] = set()
+    rejected = None
+    while time.monotonic() < deadline:
+        for token in captured:
+            if time.monotonic() >= deadline:
+                break
+            if token in checked:
+                continue
+            checked.add(token)
+            try:
+                validate(token)
+            except GraphTokenError as exc:
+                rejected = exc
+            else:
+                return token
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            page.wait_for_timeout(min(1000, max(1, int(remaining * 1000))))
+    if rejected is not None:
+        raise rejected
+    return ""
+
+
+def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: str, validate=None) -> tuple[str, dict]:
     captured: list[str] = []
+    auth_problem = ""
+    navigation_failed = False
 
-    with sync_playwright() as p:
-        storage_state = str(session_path) if session_path.exists() else None
-        browser = p.chromium.launch(headless=BROWSER_HEADLESS)
-        context = browser.new_context(storage_state=storage_state)
-        page = context.new_page()
-
-        def on_request(request):
-            if captured:
-                return
-            if "graph.microsoft.com" in request.url:
-                auth = request.headers.get("authorization", "")
-                if auth.startswith("Bearer "):
-                    token_val = auth[7:]
-                    if _token_has_min_lifetime(token_val):
-                        captured.append(token_val)
-
-        page.on("request", on_request)
-
-        print(f"Mở Graph Explorer ({display_account})...")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=headless)
         try:
-            page.goto(GRAPH_EXPLORER_URL, wait_until="networkidle", timeout=30000)
-        except PlaywrightTimeoutError:
-            pass
-        page.wait_for_timeout(3000)
+            context = browser.new_context(storage_state=state)
+            page = context.new_page()
+            interactive_deadline = time.monotonic() + INTERACTIVE_LOGIN_TIMEOUT_SECONDS
 
-        if not captured and not BROWSER_HEADLESS:
-            print()
-            print("=" * 60)
-            print(f"Graph Explorer da mo tren browser.")
-            print(f"Thuc hien trong browser:")
-            print(f"  1. Dang nhap tai khoan {display_account}")
-            print(f"  (Lan dau) Modify permissions -> them Tasks.ReadWrite,")
-            print(f"            Group.Read.All -> Accept")
-            print(f"  2. Click nut [Run query]")
-            print(f"  Script tu dong tiep tuc sau khi nhan duoc token.")
-            print("=" * 60)
-            print()
+            def offer(token):
+                if isinstance(token, str) and token not in captured and _token_has_min_lifetime(token):
+                    captured.append(token)
 
-            for _ in range(120):
-                if captured:
-                    break
-                page.wait_for_timeout(1000)
+            def on_request(request):
+                url = urlsplit(request.url)
+                if (headless or request.method == "GET") and url.scheme == "https" and url.netloc.lower() == "graph.microsoft.com":
+                    auth = request.headers.get("authorization", "")
+                    if auth.startswith("Bearer "):
+                        offer(auth[7:])
 
-        if not captured:
-            token = _read_token_from_localstorage(page)
-            if _token_has_min_lifetime(token):
-                captured.append(token)
+            def on_token_request_finished(request):
+                url = urlsplit(request.url)
+                if (request.method != "POST" or url.scheme != "https"
+                        or url.hostname != "login.microsoftonline.com" or not url.path.endswith("/token")):
+                    return
+                try:
+                    response = request.response()
+                    if not response or response.status != 200:
+                        return
+                    payload = response.json()
+                except (ValueError, PlaywrightError):
+                    return
+                token = payload.get("access_token") if isinstance(payload, dict) else None
+                if isinstance(token, str) and str(_decode_jwt_payload(token).get("aud")).rstrip("/") in GRAPH_AUDIENCES:
+                    offer(token)
 
-        session_path.parent.mkdir(parents=True, exist_ok=True)
-        context.storage_state(path=str(session_path))
-        print(f"Session da luu: {session_path}")
+            def on_auth_response(response):
+                nonlocal auth_problem
+                url = urlsplit(response.url)
+                if (url.scheme == "https" and url.netloc.lower() == "login.microsoftonline.com"
+                        and url.path.endswith("/token")):
+                    auth_problem = _browser_http_error(response.status) or auth_problem
 
-        browser.close()
+            def on_auth_request_failed(request):
+                nonlocal auth_problem
+                url = urlsplit(request.url)
+                if (url.scheme == "https" and url.netloc.lower() == "login.microsoftonline.com"
+                        and url.path.endswith("/token") and request.failure != "net::ERR_ABORTED"):
+                    auth_problem = "NETWORK_ERROR"
 
-    if not captured:
-        if BROWSER_HEADLESS:
-            raise RuntimeError(
-                f"Session expired cho {display_account}. Run with BROWSER_HEADLESS=false."
-            )
-        raise RuntimeError(
-            f"Không lấy được access token từ Graph Explorer ({display_account}).\n"
-            "Đảm bảo đã đăng nhập đúng tài khoản và Graph Explorer "
-            "đã được cấp quyền Tasks.ReadWrite, Group.Read.All "
-            "(Modify permissions → Accept)."
-        )
+            context.on("request", on_request)
+            context.on("response", on_auth_response)
+            context.on("requestfailed", on_auth_request_failed)
+            if not headless:
+                context.route("https://graph.microsoft.com/**", lambda route: (
+                    route.continue_() if route.request.method in {"GET", "OPTIONS"} else route.abort()))
+                context.on("requestfinished", on_token_request_finished)
+                print(f"Đăng nhập Graph Explorer bằng {display_account} và hoàn tất MFA nếu được yêu cầu; hệ thống tự kiểm tra Graph.")
+            try:
+                response = page.goto(GRAPH_EXPLORER_URL, wait_until="networkidle" if headless else "domcontentloaded",
+                                     timeout=30000)
+                if response and response.status >= 400:
+                    raise GraphTokenError(_browser_http_error(response.status) or "AUTH_PROVIDER_ERROR")
+            except PlaywrightTimeoutError:
+                # Graph Explorer can keep telemetry requests open after loading.
+                # A timeout before navigation commits does not prove session expiry.
+                navigation_failed = page.url == "about:blank"
+            except PlaywrightError as exc:
+                if "net::ERR_" in str(exc):
+                    raise GraphTokenError("NETWORK_ERROR") from None
+                raise
 
-    _token_cache[cache_key] = captured[0]
-    return _token_cache[cache_key]
+            if headless:
+                page.wait_for_timeout(3000)
+                if not captured and urlsplit(page.url).netloc.lower() == "developer.microsoft.com":
+                    offer(_read_token_from_localstorage(page))
+                token = captured[0] if captured else ""
+            else:
+                token = _await_verified_token(page, captured, validate, interactive_deadline)
+            if token:
+                return token, context.storage_state()
+            if auth_problem:
+                raise GraphTokenError(auth_problem)
+            if navigation_failed:
+                raise GraphTokenError("NETWORK_ERROR")
+            raise GraphSessionExpired()
+        finally:
+            browser.close()
+
+
+def get_token(login_hint: str = "", *, headless: bool = True, lock_timeout: float = 40,
+              force_login: bool = False, validate=None) -> str:
+    """Use the actual session and process cache. Only the login CLI opts into UI."""
+    if force_login and headless:
+        raise ValueError("Interactive mode is required for explicit login")
+    if not headless and validate is None:
+        raise ValueError("Interactive login requires an account and plan verification callback")
+    path = _get_session_path(login_hint).resolve()
+    try:
+        token = "" if force_login else _cached_token(path)
+        if token:
+            return token
+        with lock_runtime_file(path, timeout=lock_timeout):
+            token = "" if force_login else _cached_token(path)
+            if token:
+                return token
+            state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+            if state is None and headless:
+                raise GraphSessionExpired()
+            if state is not None and not isinstance(state, dict):
+                raise GraphTokenError("AUTH_PROVIDER_ERROR")
+            display_account = login_hint.strip() or RUN_AS_EMAIL
+            if headless:
+                token, refreshed_state = _refresh_in_browser(state, headless=True, display_account=display_account)
+                if validate is not None:
+                    validate(token)
+            else:
+                token, refreshed_state = _refresh_in_browser(
+                    None if force_login else state, headless=False, display_account=display_account, validate=validate,
+                )
+            if refreshed_state != state:
+                replace_runtime_json(path, refreshed_state)
+            revision = _session_revision(path)
+            if revision is None:
+                raise GraphTokenError("AUTH_PROVIDER_ERROR")
+            with _cache_lock:
+                _token_cache[path] = (revision, token)
+            return token
+    except FileBusyError:
+        raise GraphTokenError("SESSION_BUSY") from None
+    except (OSError, ValueError, PlaywrightError):
+        raise GraphTokenError("AUTH_PROVIDER_ERROR") from None
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("get_token_browser", sys.modules[__name__])
     import argparse as _argparse
     _parser = _argparse.ArgumentParser(description="Lấy Microsoft Graph token cho một account.")
-    _parser.add_argument("--login-hint", default="", help="Email account cần lấy token (mặc định dùng PLANNER_RUN_AS_EMAIL).")
+    _parser.add_argument("--login-hint", default="", help="Email account cần lấy token.")
     _args = _parser.parse_args()
-    token = get_token(login_hint=_args.login_hint)
+    try:
+        if BROWSER_HEADLESS:
+            token = get_token(login_hint=_args.login_hint)
+        else:
+            from functools import partial
+            from planner_graph_monitor import verify_interactive_graph
+
+            token = get_token(login_hint=_args.login_hint, headless=False, force_login=True,
+                              validate=partial(verify_interactive_graph, account=_args.login_hint))
+    except GraphTokenError as exc:
+        if isinstance(exc, GraphSessionExpired):
+            print("Phiên Microsoft Graph cần đăng nhập lại. Chạy lệnh này với BROWSER_HEADLESS=false.")
+        else:
+            print(f"Không lấy được phiên Microsoft Graph ({exc.status}).")
+        sys.exit(1)
     exp = time.strftime("%d/%m/%Y %H:%M:%S", time.localtime(_get_jwt_exp(token)))
     print(f"Lấy token thành công. Hết hạn lúc: {exp}")

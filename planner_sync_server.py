@@ -5,8 +5,10 @@ import fnmatch
 import importlib.util
 import json
 import os
+import socket
 import sys
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -20,12 +22,15 @@ except ImportError:
     load_dotenv = None
 
 from planner_sync_security import ReplayCache, SecurityValidationError, verify_request
+from operator_console import has_operator_console
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SYNC_SCRIPT_PATH = PROJECT_DIR / "11_sync_webapp_to_planner.py"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 SERVICE_VERSION = "1.1.0-p0"
+GRAPH_PROBE_PATH = "/graph-session-status"
+RESTART_PATH = "/prepare-controlled-restart"
 
 # P0: đã bỏ "null" khỏi danh sách mặc định — Origin "null" (file:// hoặc sandbox iframe) không
 # còn được coi là hợp lệ theo mặc định. Xem PLANNER_SYNC_ALLOWED_ORIGINS trong .env để tùy biến.
@@ -106,6 +111,10 @@ def get_shared_secret() -> str:
     return os.getenv("PLANNER_SYNC_SHARED_SECRET", "")
 
 
+def graph_monitor_enabled() -> bool:
+    return os.getenv("PLANNER_GRAPH_MONITOR_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def get_max_body_bytes() -> int:
     try:
         return int(os.getenv("PLANNER_SYNC_MAX_BODY_BYTES", str(DEFAULT_MAX_BODY_BYTES)))
@@ -174,7 +183,7 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
     def write_internal_error(self, correlation_id: str, exc: Exception) -> None:
         # P0: KHÔNG bao giờ trả stack trace / đường dẫn file / biến môi trường ra client.
         # Chi tiết chỉ ghi server-side qua log_event (không chứa secret/signature).
-        log_event("INTERNAL_ERROR", path=self.path, correlation_id=correlation_id, detail=str(exc))
+        log_event("INTERNAL_ERROR", path=self.path, correlation_id=correlation_id, error_type=type(exc).__name__)
         self.write_json(
             HTTPStatus.INTERNAL_SERVER_ERROR,
             {
@@ -289,6 +298,9 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
     # ---- HTTP verbs ----
 
     def do_OPTIONS(self) -> None:
+        if self.path in {GRAPH_PROBE_PATH, RESTART_PATH}:
+            self.write_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Local request only."})
+            return
         if not is_origin_allowed(self.headers.get("Origin")):
             self.write_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Origin is not allowed."})
             return
@@ -311,6 +323,9 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:
+        if self.path == RESTART_PATH or (self.path == GRAPH_PROBE_PATH and graph_monitor_enabled()):
+            self.handle_local_control()
+            return
         if self.path == "/delete-planner-task":
             self.handle_delete_planner_task()
             return
@@ -320,6 +335,38 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             return
 
         self.handle_sync_webapp_to_planner()
+
+    def handle_local_control(self) -> None:
+        correlation_id = uuid.uuid4().hex
+        try:
+            if self.client_address[0] not in {"127.0.0.1", "::1"} or self.headers.get("Origin") is not None:
+                raise SecurityValidationError("LOCAL_REQUEST_REQUIRED", "Local request only.", 403)
+            self.check_content_type()
+            raw_body = self.read_raw_body()
+            self.verify_signed_request(raw_body)
+            if self.parse_json_body(raw_body):
+                raise SecurityValidationError("INVALID_JSON_BODY", "Expected an empty JSON object.", 400)
+            if self.path == RESTART_PATH:
+                if not sync_lock.acquire(blocking=False):
+                    self.write_json(HTTPStatus.CONFLICT, {"status": "SYNC_BUSY"})
+                    return
+                try:
+                    self.server.restart_deadline = time.monotonic() + 60
+                    log_event("CONTROLLED_RESTART_DRAIN", correlation_id=correlation_id)
+                    self.write_json(HTTPStatus.OK, {"status": "DRAINING", "pid": os.getpid()})
+                finally:
+                    sync_lock.release()
+                return
+            from planner_graph_monitor import probe_graph
+
+            status = probe_graph()
+            log_event("GRAPH_SESSION_PROBE", status=status, correlation_id=correlation_id)
+            self.write_json(HTTPStatus.OK, {"status": status, "correlationId": correlation_id})
+        except SecurityValidationError as exc:
+            self.discard_unread_request_body()
+            self.write_security_error(correlation_id, exc)
+        except Exception as exc:
+            self.write_internal_error(correlation_id, exc)
 
     def handle_sync_webapp_to_planner(self) -> None:
         correlation_id = uuid.uuid4().hex
@@ -335,8 +382,12 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             dry_run = bool(payload.get("dry_run", False))
             limit = int(payload.get("limit", 1) or 1)
 
-            module = get_sync_module()
             with sync_lock:
+                if not self.sync_admitted():
+                    return
+                if not dry_run and not self.graph_write_allowed(correlation_id):
+                    return
+                module = get_sync_module()
                 if target_row_number or so_hieu:
                     summary = module.sync_single_webapp_record_to_planner(
                         row_number=target_row_number,
@@ -346,12 +397,31 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
                 else:
                     summary = module.sync_webapp_to_planner(limit=limit, dry_run=dry_run)
 
+            error_code = ""
+            public_summary = dict(summary)
+            if summary.get("failed_items"):
+                public_failures = []
+                for failure in summary["failed_items"]:
+                    failure_code = failure.get("error_code")
+                    if (failure_code == "GRAPH_SESSION_EXPIRED" and not failure.get("task_id")
+                            and (target_row_number or so_hieu) and not summary.get("created_tasks")):
+                        error_code = failure_code
+                    message = failure.get("message")
+                    public_failures.append({
+                        "row_number": failure.get("row_number"), "task_id": failure.get("task_id", ""),
+                        "message": message if message in {"WRITEBACK_UNCONFIRMED", "SYNC_MARKER_UNCONFIRMED",
+                                                          "EXISTING_TASK_REQUIRES_RECONCILIATION"}
+                        else "Planner sync failed.",
+                    })
+                public_summary["failed_items"] = public_failures
+                log_event("PLANNER_SYNC_FAILED", code=error_code or "SYNC_FAILED", correlation_id=correlation_id)
             self.write_json(
                 HTTPStatus.OK,
                 {
                     "ok": bool(summary.get("ok")),
                     "message": "Planner sync completed." if summary.get("ok") else "Planner sync failed.",
-                    "summary": summary,
+                    "summary": public_summary,
+                    "error_code": error_code,
                     "created_tasks": int(summary.get("created_tasks", 0) or 0),
                     "failed_records": int(summary.get("failed_records", 0) or 0),
                     "skip_reason": summary.get("skip_reason", ""),
@@ -364,6 +434,30 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             self.write_security_error(correlation_id, sec_err)
         except Exception as exc:
             self.write_internal_error(correlation_id, exc)
+
+    def sync_admitted(self) -> bool:
+        if time.monotonic() >= getattr(self.server, "restart_deadline", 0):
+            return True
+        self.write_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error_code": "RESTART_IN_PROGRESS",
+                                                        "message": "Planner Sync Server is restarting."})
+        return False
+
+    def graph_write_allowed(self, correlation_id: str) -> bool:
+        if not getattr(self.server, "require_verified_graph", False):
+            return True
+        from planner_graph_monitor import probe_graph
+
+        status = probe_graph()
+        if status == "HEALTHY":
+            return True
+        log_event("GRAPH_WRITE_BLOCKED", status=status, correlation_id=correlation_id)
+        self.write_json(HTTPStatus.SERVICE_UNAVAILABLE, {
+            "ok": False,
+            "error_code": "GRAPH_SESSION_EXPIRED" if status == "SESSION_EXPIRED" else "GRAPH_NOT_READY",
+            "message": "Microsoft Graph connection could not be verified.",
+            "correlationId": correlation_id,
+        })
+        return False
 
     def handle_delete_planner_task(self) -> None:
         correlation_id = uuid.uuid4().hex
@@ -397,6 +491,10 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             import ms_planner
 
             with sync_lock:
+                if not self.sync_admitted():
+                    return
+                if not self.graph_write_allowed(correlation_id):
+                    return
                 delete_result = ms_planner.delete_planner_task(planner_task_id, expected_so_hieu=so_hieu)
 
             result = {
@@ -429,6 +527,16 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             self.write_internal_error(correlation_id, exc)
 
 
+class PlannerHTTPServer(ThreadingHTTPServer):
+    require_verified_graph = True
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def main() -> None:
     setup_utf8_stdio()
     load_server_env()
@@ -443,6 +551,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run the local Planner sync HTTP server.")
     parser.add_argument("--host", default=os.getenv("PLANNER_SYNC_SERVER_HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int, default=int(os.getenv("PLANNER_SYNC_SERVER_PORT", str(DEFAULT_PORT))))
+    parser.add_argument("--graph-startup", choices=("silent", "interactive"), default="silent")
     args = parser.parse_args()
 
     # This service is a browser-to-localhost bridge, never a LAN/Internet API.
@@ -451,10 +560,27 @@ def main() -> None:
     if args.host != DEFAULT_HOST:
         parser.error(f"--host must remain {DEFAULT_HOST}; Planner Sync Server is localhost-only.")
 
-    server = ThreadingHTTPServer((args.host, args.port), PlannerSyncHandler)
-    print(f"Planner sync server listening on http://{args.host}:{args.port}")
-    print("POST /sync-webapp-to-planner and /delete-planner-task require a valid P0 HMAC envelope.")
-    server.serve_forever()
+    if args.graph_startup == "interactive" and not has_operator_console():
+        parser.error("Interactive Graph options require an operator terminal")
+    address = (args.host, args.port)
+    try:
+        # Check for an existing listener before opening Graph Explorer.
+        # The final bind repeats the check after authentication.
+        with PlannerHTTPServer(address, PlannerSyncHandler, bind_and_activate=False) as check:
+            check.server_bind()
+        from planner_graph_monitor import probe_graph
+
+        status = probe_graph(interactive=args.graph_startup == "interactive")
+        log_event("GRAPH_STARTUP_PROBE", status=status)
+        if status != "HEALTHY":
+            parser.exit(1, "Planner Graph startup check failed.\n")
+        http = PlannerHTTPServer(address, PlannerSyncHandler)
+    except OSError:
+        parser.exit(1, "Planner HTTP address is unavailable. Existing listeners were left running.\n")
+    with http:
+        print(f"Planner sync server listening on http://{args.host}:{args.port}")
+        print("POST /sync-webapp-to-planner and /delete-planner-task require a valid P0 HMAC envelope.")
+        http.serve_forever()
 
 
 if __name__ == "__main__":
