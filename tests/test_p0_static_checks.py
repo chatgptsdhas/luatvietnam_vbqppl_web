@@ -195,9 +195,11 @@ class TestDashboardFrontendStaticChecks(unittest.TestCase):
         write_action_count = self.src.count("withAdminSession(")
         self.assertGreaterEqual(write_action_count, 8, "Phải có ít nhất 8 chỗ đính kèm admin_session cho action ghi dữ liệu")
 
-    def test_planner_sync_uses_signed_local_envelope(self):
+    def test_transfer_uses_backend_and_legacy_delete_keeps_signed_local_envelope(self):
         self.assertIn('const WEBAPP_URL = "/api/webapp"', self.src)
-        self.assertIn("fetchPlannerSyncEnvelope_('/sync-webapp-to-planner'", self.src)
+        self.assertNotIn("fetchPlannerSyncEnvelope_('/sync-webapp-to-planner'", self.src)
+        self.assertIn("action: 'transfer_record'", self.src)
+        self.assertIn("planner_queue_status === 'queued'", self.src)
         self.assertIn("fetchPlannerSyncEnvelope_('/delete-planner-task'", self.src)
         self.assertIn("X-P0-Signature", self.src)
         self.assertIn("127.0.0.1:8765", self.src)

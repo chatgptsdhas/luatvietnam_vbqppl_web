@@ -339,13 +339,21 @@ def find_task_by_title(token: str, title: str) -> dict | None:
     ID could be written back to that Sheet row.
     """
     path = f"/planner/plans/{get_required_env('PLANNER_PLAN_ID')}/tasks"
+    visited = set()
     while path:
+        if path in visited:
+            raise RuntimeError("GRAPH_PLAN_PAGINATION_REPEATED")
+        visited.add(path)
         response = graph_request(token, "GET", path) or {}
-        for task in response.get("value", []) if isinstance(response, dict) else []:
+        if not isinstance(response, dict) or not isinstance(response.get("value"), list):
+            raise RuntimeError("GRAPH_PLAN_TASK_LIST_UNVERIFIED")
+        for task in response["value"]:
             if str(task.get("title", "") or "").strip() == title:
                 return task
-        next_link = str(response.get("@odata.nextLink", "") or "") if isinstance(response, dict) else ""
-        path = next_link[len(GRAPH_BASE_URL):] if next_link.startswith(GRAPH_BASE_URL) else ""
+        next_link = str(response.get("@odata.nextLink", "") or "")
+        if next_link and not next_link.startswith(GRAPH_BASE_URL + "/"):
+            raise RuntimeError("GRAPH_PLAN_PAGINATION_UNVERIFIED")
+        path = next_link[len(GRAPH_BASE_URL):]
     return None
 
 
@@ -541,7 +549,7 @@ def build_planner_task_url(task_id: str) -> str:
         return ""
 
 
-def create_planner_task_from_record(record: dict) -> dict:
+def create_planner_task_from_record(record: dict, *, before_create=None) -> dict:
     task_id = ""
     title = ""
     next_response_due = ""
@@ -563,10 +571,15 @@ def create_planner_task_from_record(record: dict) -> dict:
         if created_task:
             reused_existing = True
         else:
+            if before_create is not None:
+                before_create()
             try:
                 create_attempted = True
                 created_task = create_task(token, record)
-            except Exception:
+            except Exception as exc:
+                if (before_create is not None and isinstance(exc, requests.HTTPError)
+                        and exc.response is not None and exc.response.status_code in (401, 429)):
+                    return {"ok": False, "task_id": "", "error_code": "GRAPH_CREATE_REJECTED"}
                 # A timeout after Graph accepted POST is indistinguishable from a
                 # failed POST. Probe by canonical title before allowing a retry to
                 # create a duplicate task.
@@ -622,7 +635,7 @@ def create_planner_task_from_record(record: dict) -> dict:
             "message": "Đã tạo Planner task và cập nhật details/checklist.",
         }
     except Exception as exc:
-        if task_id:
+        if task_id and before_create is None:
             rollback_result = delete_planner_task(task_id)
         expired_before_create = not create_attempted and not task_id and (
             isinstance(exc, GraphSessionExpired)

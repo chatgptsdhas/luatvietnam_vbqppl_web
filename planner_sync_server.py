@@ -529,6 +529,10 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
 
 class PlannerHTTPServer(ThreadingHTTPServer):
     require_verified_graph = True
+    restart_deadline = 0.0
+
+    def restart_deadline_active(self) -> bool:
+        return time.monotonic() < self.restart_deadline
 
     def server_bind(self) -> None:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
@@ -600,7 +604,21 @@ def main() -> None:
         record_startup("HEALTHY")
         print(f"Planner sync server listening on http://{args.host}:{args.port}")
         print("POST /sync-webapp-to-planner and /delete-planner-task require a valid P0 HMAC envelope.")
-        http.serve_forever()
+        stop_queue = threading.Event()
+        if os.getenv("PLANNER_QUEUE_ENABLED", "").strip().lower() == "true":
+            from planner_queue_worker import run
+
+            secret = get_shared_secret()
+            if not secret:
+                parser.exit(1, "Planner queue requires the configured HMAC secret.\n")
+            threading.Thread(
+                target=run, args=(stop_queue, http, sync_lock, get_sync_module, secret),
+                daemon=True, name="planner-queue",
+            ).start()
+        try:
+            http.serve_forever()
+        finally:
+            stop_queue.set()
 
 
 if __name__ == "__main__":

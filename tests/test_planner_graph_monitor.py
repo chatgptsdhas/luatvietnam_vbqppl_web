@@ -260,31 +260,35 @@ class TestOtherEntryPoints(unittest.TestCase):
         writeback.assert_not_called()
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
-    def test_dashboard_shows_the_vietnamese_message_without_raw_errors(self):
+    def test_dashboard_transfer_uses_only_backend_and_reports_the_queue_receipt(self):
         node = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(process.argv[1], 'utf8');
-const helpers = html.slice(html.indexOf('function getPlannerSyncSkipMessage('), html.indexOf('async function transferRow('));
+const helpers = html.slice(html.indexOf('async function transferRecordToVbqppl('),
+                           html.indexOf('async function retryTransferMismatchedRow('));
 const notices = [];
-const ctx = {showToast: (...args) => notices.push(args), escapeHtml: x => x,
-             PLANNER_SYNC_SERVER_URL: 'test-only', PLANNER_SYNC_DOWN_MESSAGE: 'test-down'};
+const requests = [];
+let response = {ok: true, planner_queue_status: 'queued'};
+const ctx = {showToast: (...args) => notices.push(args), document: {getElementById: () => null},
+             removeRowFromUI() {}, handleAdminSessionResponse: () => false, withAdminSession: x => x,
+             WEBAPP_URL: 'https://fixture.invalid/webapp', TOKEN: 'fixture',
+             fetchWebApp: async (url, options) => {
+                 requests.push([url, JSON.parse(options.body)]);
+                 return {json: async () => response};
+             },
+             fetch() { throw Error('Transfer must not call the local Planner server.'); }};
 vm.createContext(ctx);
 vm.runInContext(helpers, ctx);
-ctx.fetchPlannerSyncEnvelope_ = async () => ({body: '{}'});
 async function run() {
-    ctx.fetch = async () => ({ok:true, json: async () => ({ok:false, error_code:'GRAPH_SESSION_EXPIRED', message:'private-stack'})});
-    const expired = await ctx.triggerPlannerSyncAfterTransfer(465, '27/2026/QH16', {vbqppl_row_number:215});
-    assert.equal(expired.message, 'Văn bản đã được chuyển thành công. Chưa tạo được nhiệm vụ Planner do phiên kết nối Microsoft hết hạn.');
-    assert.equal(notices.at(-1)[1], expired.message);
-    ctx.fetch = async () => ({ok:false, json: async () => ({ok:false, message:'private-stack'})});
-    const failure = await ctx.triggerPlannerSyncAfterTransfer(465, '27/2026/QH16');
-    assert.equal(failure.ok, false);
-    assert.ok(!JSON.stringify(notices).includes('private-stack'));
-    ctx.fetch = async () => ({ok:true, json: async () => ({ok:true, created_tasks:1})});
-    assert.equal((await ctx.triggerPlannerSyncAfterTransfer(465, '27/2026/QH16')).ok, true);
-    assert.equal(notices.at(-1)[2], 'success');
+    await ctx.transferRow(465, '27/2026/QH16');
+    assert.deepEqual(requests, [[ctx.WEBAPP_URL, {token: 'fixture', action: 'transfer_record', payload: {row_number: 465}}]]);
+    assert.equal(notices.at(-1)[0], 'Đã nhận đồng bộ Planner');
+    response = {ok: true, planner_queue_status: 'disabled', message: 'private-error'};
+    await ctx.transferRow(465, '27/2026/QH16');
+    assert.equal(notices.at(-1)[2], 'warning');
+    assert.ok(!JSON.stringify(notices).includes('private-error'));
 }
 run().catch(err => { console.error(err); process.exitCode = 1; });
 """

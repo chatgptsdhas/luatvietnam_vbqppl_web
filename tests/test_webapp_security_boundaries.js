@@ -78,6 +78,7 @@ function makeSheet(name) {
     getRange(row, col, numRows, numCols) { return makeRange(this, row, col, numRows || 1, numCols || 1); },
     getLastRow() { return this.data.length; },
     getLastColumn() { return this.data.length ? this.data[0].length : 0; },
+    getMaxColumns() { return 100; },
     deleteRow(r) { this.data.splice(r - 1, 1); },
     deleteRows(r, n) { this.data.splice(r - 1, n); },
     getDataRange() { return makeRange(this, 1, 1, this.data.length, this.data.length ? this.data[0].length : 0); }
@@ -106,7 +107,7 @@ const ctx = {
     formatDate,
     computeHmacSha256Signature, computeDigest,
     DigestAlgorithm: { SHA_256: 'SHA_256' },
-    getUuid() { return 'uuid-' + crypto.randomBytes(8).toString('hex'); },
+    getUuid() { return crypto.randomUUID(); },
     base64EncodeWebSafe(str) { return Buffer.from(String(str), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_'); },
     base64DecodeWebSafe(str) {
       let s = String(str).replace(/-/g, '+').replace(/_/g, '/');
@@ -680,6 +681,48 @@ for (const [i, slug] of dailyConfig.ma_linh_vuc.entries()) {
     assert.strictEqual(intake.data[1][4], 'Chờ kiểm tra');
   });
 }
+
+check('only authenticated new transfers enter the signed Planner outbox', () => {
+  resetSheets(); setupScriptProperties();
+  scriptProps.PLANNER_QUEUE_ENABLED = 'true';
+  const master = ss.getSheetByName('VBQPPL');
+  master.data[0].push('Planner Task ID', 'Planner Sync Status');
+  const lease = crypto.randomUUID();
+  const service = (action, payload) => callDoPost({ token: PUBLIC_TOKEN, service_token: SERVICE_TOKEN, action, payload });
+  const login = callDoPost({ token: PUBLIC_TOKEN, action: 'verify_admin', payload: { password: 'P0AdminPass!' } });
+  const transfer = { token: PUBLIC_TOKEN, admin_session: login.adminSession, action: 'transfer_record', payload: { row_number: 2 } };
+  const browserClaim = callDoPost({ token: PUBLIC_TOKEN, admin_session: login.adminSession, action: 'claim_planner_job', payload: { lease } });
+  assert.strictEqual(browserClaim.error, 'SERVICE_TOKEN_INVALID');
+  assert.strictEqual(service('claim_planner_job', { lease }).envelope, null);
+  assert.strictEqual(callDoPost(transfer).planner_queue_status, 'queued');
+  assert.strictEqual(callDoPost(transfer).reason, 'duplicate');
+  const index = master.data[0].indexOf('_Planner Outbox');
+  assert.strictEqual(master.data[1][index], undefined);
+  assert.ok(callDoPost({token: PUBLIC_TOKEN, action: 'get_all_records'}).data.every(row => !('_Planner Outbox' in row)));
+  const claimed = service('claim_planner_job', { lease }).envelope;
+  assert.strictEqual(claimed.path, '/planner-queue-job');
+  const job = JSON.parse(claimed.body);
+  const binding = { id: job.id, lease };
+  assert.strictEqual(job.document_id, 'VB174');
+  assert.strictEqual(job.so_hieu, '99/2026/TT-BNV');
+  assert.strictEqual(JSON.parse(service('claim_planner_job', { lease }).envelope.body).id, job.id);
+  assert.strictEqual(service('claim_planner_job', { lease: crypto.randomUUID() }).envelope, null);
+  assert.strictEqual(callDoPost({...transfer, action: 'request_planner_sync_envelope',
+    payload: {path: '/planner-queue-job'}}).error, 'INVALID_REQUEST');
+  assert.strictEqual(callDoPost({...transfer, action: 'request_planner_sync_envelope',
+    payload: {path: '/sync-webapp-to-planner'}}).error, 'INVALID_REQUEST');
+  assert.strictEqual(service('begin_planner_job', binding).ok, true);
+  assert.strictEqual(service('update_vbqppl_record', { row_number: 2, planner_job: binding,
+    updates: {'Planner Task ID': 'wrong-row'} }).ok, false);
+  assert.strictEqual(service('update_vbqppl_record', { row_number: 3,
+    updates: {'_Planner Outbox': '{}'} }).ok, false);
+  const inFlight = JSON.parse(master.data[2][index]);
+  inFlight.until = 0;
+  inFlight.proof = ctx.plannerJobProof_(inFlight);
+  master.data[2][index] = JSON.stringify(inFlight);
+  assert.strictEqual(service('claim_planner_job', { lease: crypto.randomUUID() }).envelope, null);
+  assert.strictEqual(JSON.parse(master.data[2][index]).state, 'review');
+});
 
 console.log('\n----------------------------------------');
 console.log(`TOTAL: ${pass + fail}, PASS: ${pass}, FAIL: ${fail}`);
