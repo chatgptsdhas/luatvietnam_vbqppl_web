@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import requests
 from dotenv import load_dotenv
 from graph_auth import get_access_token
+from planner_queue_policy import require_legacy_create_allowed
 
 
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
@@ -187,6 +188,7 @@ def convert_ddmmyyyy_to_utc_due_datetime(value: str) -> str:
 
 
 def create_task(record: dict) -> dict:
+    require_legacy_create_allowed()
     body = {
         "planId": get_required_env("PLANNER_PLAN_ID"),
         "bucketId": get_required_env("PLANNER_BUCKET_ID_PHAP_CHE"),

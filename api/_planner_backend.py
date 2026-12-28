@@ -30,9 +30,12 @@ MAX_REQUEST_BYTES = 256 * 1024
 
 # Browser requests go through /api/webapp.  These machine-to-machine actions
 # must never become browser-reachable, even when an admin session is present.
-SERVICE_ONLY_ACTIONS = {"import_vbqppl_nhap", "update_vbqppl_record"}
+SERVICE_ONLY_ACTIONS = {"import_vbqppl_nhap", "update_vbqppl_record", "get_planner_queue_mode",
+                        "claim_planner_job", "begin_planner_job", "finish_planner_job",
+                        "claim_planner_restore", "begin_planner_restore_delete", "finish_planner_restore"}
 ADMIN_ACTIONS = {
     "transfer_record",
+    "restore_transferred_record",
     "update_record",
     "request_planner_sync_envelope",
     "validate_admin_session",

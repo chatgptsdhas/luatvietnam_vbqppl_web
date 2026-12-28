@@ -78,6 +78,7 @@ function makeSheet(name) {
     getRange(row, col, numRows, numCols) { return makeRange(this, row, col, numRows || 1, numCols || 1); },
     getLastRow() { return this.data.length; },
     getLastColumn() { return this.data.length ? this.data[0].length : 0; },
+    getMaxColumns() { return 100; },
     deleteRow(r) { this.data.splice(r - 1, 1); },
     deleteRows(r, n) { this.data.splice(r - 1, n); },
     getDataRange() { return makeRange(this, 1, 1, this.data.length, this.data.length ? this.data[0].length : 0); }
@@ -106,7 +107,7 @@ const ctx = {
     formatDate,
     computeHmacSha256Signature, computeDigest,
     DigestAlgorithm: { SHA_256: 'SHA_256' },
-    getUuid() { return 'uuid-' + crypto.randomBytes(8).toString('hex'); },
+    getUuid() { return crypto.randomUUID(); },
     base64EncodeWebSafe(str) { return Buffer.from(String(str), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_'); },
     base64DecodeWebSafe(str) {
       let s = String(str).replace(/-/g, '+').replace(/_/g, '/');
@@ -680,6 +681,233 @@ for (const [i, slug] of dailyConfig.ma_linh_vuc.entries()) {
     assert.strictEqual(intake.data[1][4], 'Chờ kiểm tra');
   });
 }
+
+check('only authenticated new transfers enter the signed Planner outbox', () => {
+  resetSheets(); setupScriptProperties();
+  scriptProps.PLANNER_QUEUE_ENABLED = 'true';
+  const master = ss.getSheetByName('VBQPPL');
+  master.data[0].push('Planner Task ID', 'Planner Sync Status');
+  const lease = crypto.randomUUID();
+  const service = (action, payload) => callDoPost({ token: PUBLIC_TOKEN, service_token: SERVICE_TOKEN, action, payload });
+  const login = callDoPost({ token: PUBLIC_TOKEN, action: 'verify_admin', payload: { password: 'P0AdminPass!' } });
+  const transfer = { token: PUBLIC_TOKEN, admin_session: login.adminSession, action: 'transfer_record', payload: { row_number: 2 } };
+  const browserClaim = callDoPost({ token: PUBLIC_TOKEN, admin_session: login.adminSession, action: 'claim_planner_job', payload: { lease } });
+  assert.strictEqual(browserClaim.error, 'SERVICE_TOKEN_INVALID');
+  assert.strictEqual(service('claim_planner_job', { lease }).envelope, null);
+  assert.strictEqual(callDoPost(transfer).planner_queue_status, 'queued');
+  assert.strictEqual(callDoPost(transfer).reason, 'duplicate');
+  const index = master.data[0].indexOf('_Planner Outbox');
+  assert.strictEqual(master.data[1][index], undefined);
+  assert.ok(callDoPost({token: PUBLIC_TOKEN, action: 'get_all_records'}).data.every(row => !('_Planner Outbox' in row)));
+  const claimed = service('claim_planner_job', { lease }).envelope;
+  assert.strictEqual(claimed.path, '/planner-queue-job');
+  const job = JSON.parse(claimed.body);
+  const binding = { id: job.id, lease };
+  assert.strictEqual(job.document_id, 'VB174');
+  assert.strictEqual(job.so_hieu, '99/2026/TT-BNV');
+  assert.strictEqual(JSON.parse(service('claim_planner_job', { lease }).envelope.body).id, job.id);
+  assert.strictEqual(service('claim_planner_job', { lease: crypto.randomUUID() }).envelope, null);
+  assert.strictEqual(callDoPost({...transfer, action: 'request_planner_sync_envelope',
+    payload: {path: '/planner-queue-job'}}).error, 'INVALID_REQUEST');
+  assert.strictEqual(callDoPost({...transfer, action: 'request_planner_sync_envelope',
+    payload: {path: '/sync-webapp-to-planner'}}).error, 'INVALID_REQUEST');
+  assert.strictEqual(service('begin_planner_job', binding).ok, true);
+  assert.strictEqual(service('update_vbqppl_record', { row_number: 2, planner_job: binding,
+    updates: {'Planner Task ID': 'wrong-row'} }).ok, false);
+  assert.strictEqual(service('update_vbqppl_record', { row_number: 3,
+    updates: {'_Planner Outbox': '{}'} }).ok, false);
+  const inFlight = JSON.parse(master.data[2][index]);
+  inFlight.until = 0;
+  inFlight.proof = ctx.plannerJobProof_(inFlight);
+  master.data[2][index] = JSON.stringify(inFlight);
+  assert.strictEqual(service('claim_planner_job', { lease: crypto.randomUUID() }).envelope, null);
+  assert.strictEqual(JSON.parse(master.data[2][index]).state, 'review');
+});
+
+function restoreFixture() {
+  resetSheets(); setupScriptProperties();
+  scriptProps.PLANNER_QUEUE_ENABLED = 'true';
+  const master = ss.getSheetByName('VBQPPL');
+  master.data[0].push('Planner Task ID', 'Planner Sync Status');
+  const {adminSession} = callDoPost({token: PUBLIC_TOKEN, action: 'verify_admin', payload: {password: 'P0AdminPass!'}});
+  const admin = (action, payload) => callDoPost({token: PUBLIC_TOKEN, admin_session: adminSession, action, payload});
+  const service = (action, payload) => callDoPost({token: PUBLIC_TOKEN, service_token: SERVICE_TOKEN, action, payload});
+  const display = () => callDoPost({token: PUBLIC_TOKEN, action: 'get_transferred_records'}).data[0];
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).planner_queue_status, 'queued');
+  function restorePayload() {
+    const row = display();
+    return {source_row_number: 2, so_hieu: row['Số hiệu'], id_van_ban: row['ID Văn bản'],
+      planner_task_id: row['Planner Task ID'] || '', restore_version: row.planner_restore_version,
+      restore_request_id: crypto.randomUUID()};
+  }
+  const claim = () => JSON.parse(service('claim_planner_job', {lease: crypto.randomUUID()}).envelope.body);
+  return {admin, service, master, restorePayload, claim, display};
+}
+
+check('restore keeps the Planner task and invalidates a prior worker lease in the same ScriptLock', () => {
+  const {admin, service, master, restorePayload, claim, display} = restoreFixture();
+  const job = claim();
+  const request = restorePayload();
+  assert.strictEqual(display().planner_queue_state, 'pending');
+  const publicResult = callDoPost({token: PUBLIC_TOKEN, action: 'restore_transferred_record', payload: request});
+  assert.strictEqual(publicResult.error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(admin('restore_transferred_record', request).ok, true);
+  assert.strictEqual(master.getLastRow(), 2);
+  assert.strictEqual(service('begin_planner_job', job).ok, false);
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).ok, true);
+  assert.strictEqual(admin('restore_transferred_record', request).ok, true);
+  assert.strictEqual(master.getLastRow(), 3);
+  assert.strictEqual(display().planner_queue_state, 'pending');
+});
+
+check('restore is blocked while processing and review remains visible despite Task ID', () => {
+  const {admin, service, restorePayload, claim, display, master} = restoreFixture();
+  const job = claim();
+  assert.strictEqual(service('begin_planner_job', job).ok, true);
+  assert.strictEqual(admin('restore_transferred_record', restorePayload()).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(service('update_vbqppl_record', {row_number: 3, planner_job: {id: job.id, lease: job.lease},
+    updates: {'Planner Task ID': 'fixture-task', 'Planner Sync Status': 'Đã tạo task Planner'}}).ok, true);
+  assert.strictEqual(service('finish_planner_job', {id: job.id, lease: job.lease, task_id: 'fixture-task',
+    state: 'review', reason: 'PLANNER_OUTCOME_UNCONFIRMED'}).ok, true);
+  const record = display();
+  assert.strictEqual(record.planner_queue_state, 'review');
+  assert.strictEqual(record['Planner Task ID'], 'fixture-task');
+  assert.ok(!Object.keys(record).some(key => key.startsWith('_Planner ')));
+  assert.strictEqual(admin('restore_transferred_record', restorePayload()).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(admin('restore_transferred_record', {...restorePayload(), delete_planner_task: true}).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(admin('request_planner_sync_envelope', {path: '/delete-planner-task'}).error, 'INVALID_REQUEST');
+  assert.strictEqual(master.getLastRow(), 3);
+});
+
+check('ambiguous restore persists review after master deletion and blocks retransferring', () => {
+  const {admin, master, restorePayload, display} = restoreFixture();
+  const remove = master.deleteRow.bind(master);
+  master.deleteRow = row => { remove(row); throw Error('Fixture lost acknowledgment'); };
+  const request = restorePayload();
+  assert.strictEqual(admin('restore_transferred_record', request).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(master.getLastRow(), 2);
+  assert.strictEqual(display().planner_queue_state, 'review');
+  assert.strictEqual(admin('restore_transferred_record', request).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).reason, 'restore_needs_review');
+});
+
+check('backend mode must be enabled again at begin and completed task can be kept at restore', () => {
+  const {admin, service, master, restorePayload, claim, display} = restoreFixture();
+  const job = claim();
+  scriptProps.PLANNER_QUEUE_ENABLED = 'false';
+  assert.strictEqual(service('get_planner_queue_mode', {}).queue_enabled, false);
+  assert.strictEqual(service('get_planner_queue_mode', {}).legacy_create_allowed, false);
+  assert.strictEqual(admin('request_planner_sync_envelope', {path: '/sync-webapp-to-planner'}).error, 'INVALID_REQUEST');
+  assert.strictEqual(service('begin_planner_job', job).error, 'PLANNER_QUEUE_DISABLED');
+  scriptProps.PLANNER_QUEUE_ENABLED = 'true';
+  assert.strictEqual(service('begin_planner_job', job).ok, true);
+  assert.strictEqual(service('update_vbqppl_record', {row_number: 3, planner_job: {id: job.id, lease: job.lease},
+    updates: {'Planner Task ID': 'fixture-task', 'Planner Sync Status': 'Đã tạo task Planner'}}).ok, true);
+  assert.strictEqual(service('finish_planner_job', {id: job.id, lease: job.lease, task_id: 'fixture-task',
+    state: 'done', reason: 'WRITEBACK_CONFIRMED'}).ok, true);
+  assert.strictEqual(display().planner_queue_state, 'created');
+  assert.strictEqual(admin('restore_transferred_record', restorePayload()).ok, true);
+  assert.strictEqual(master.getLastRow(), 2);
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).reason, 'restore_retained_planner_task');
+});
+
+function completedRestoreFixture() {
+  const fixture = restoreFixture();
+  const {service, claim, display} = fixture;
+  const {id, lease} = claim();
+  assert.strictEqual(service('begin_planner_job', {id, lease}).ok, true);
+  assert.strictEqual(service('update_vbqppl_record', {row_number: 3, planner_job: {id, lease},
+    updates: {'Planner Task ID': 'fixture-task', 'Planner Sync Status': 'Đã tạo task Planner'}}).ok, true);
+  assert.strictEqual(service('finish_planner_job', {id, lease, task_id: 'fixture-task',
+    state: 'done', reason: 'WRITEBACK_CONFIRMED'}).ok, true);
+  assert.strictEqual(display().planner_queue_state, 'created');
+  const intake = ss.getSheetByName('VBQPPL_Nhap');
+  const claimRestore = () => service('claim_planner_restore', {lease: crypto.randomUUID()}).envelope;
+  const receipt = () => JSON.parse(intake.data[1][intake.data[0].indexOf('_Planner Restore')]);
+  function expire() {
+    const job = receipt();
+    Object.assign(job, {until: 0, readyAt: 0});
+    job.proof = ctx.plannerRestoreProof_(job);
+    intake.data[1][intake.data[0].indexOf('_Planner Restore')] = JSON.stringify(job);
+  }
+  return {...fixture, claimRestore, receipt, expire};
+}
+
+check('restore DELETE requires admin; only service claims; fresh reads see durable safe status', () => {
+  const {admin, service, master, restorePayload, display, claimRestore} = completedRestoreFixture();
+  const action = 'restore_transferred_record';
+  const request = {...restorePayload(), delete_planner_task: true};
+  const planner_record = {so_hieu: request.so_hieu, task_id: request.planner_task_id, version: request.restore_version};
+  assert.strictEqual(service('update_vbqppl_record', {row_number: 3, planner_record,
+    updates: {'Planner Sync Status': 'Đang chờ PIC xử lý'}}).ok, true);
+  assert.strictEqual(callDoPost({token: PUBLIC_TOKEN, action, payload: request}).error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(admin(action, {...request, planner_delete_result: {ok: true}}).error, 'RESTORE_INVALID_REQUEST');
+  assert.strictEqual(admin(action, {...request, planner_task_id: 'wrong-task'}).error, 'RESTORE_TARGET_CHANGED');
+  assert.strictEqual(admin(action, request).restore_status, 'queued');
+  assert.strictEqual(admin(action, request).restore_status, 'queued');
+  assert.strictEqual(admin(action, {...request, delete_planner_task: false}).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).reason, 'restore_needs_review');
+  assert.strictEqual(service('update_vbqppl_record', {row_number: 3, planner_record,
+    updates: {'Planner Sync Status': 'Đã xóa task Planner'}}).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(service('update_vbqppl_record', {row_number: 2, planner_record,
+    updates: {'Planner Sync Status': 'Đã xóa task Planner'}}).error, 'PLANNER_RECORD_CHANGED');
+  const freshRead = display();
+  assert.strictEqual(freshRead.planner_restore_status, 'queued');
+  assert.strictEqual(freshRead['Planner Task ID'], 'fixture-task');
+  assert.ok(!JSON.stringify(freshRead).includes(request.restore_request_id));
+  assert.strictEqual(admin('claim_planner_restore', {lease: crypto.randomUUID()}).error, 'SERVICE_TOKEN_INVALID');
+  assert.strictEqual(admin('request_planner_sync_envelope', {path: '/planner-restore-delete-job'}).error, 'INVALID_REQUEST');
+  const envelope = claimRestore();
+  assert.strictEqual(envelope.path, '/planner-restore-delete-job');
+  const {id, lease, attempted, task_id} = JSON.parse(envelope.body);
+  assert.strictEqual(task_id, 'fixture-task');
+  assert.strictEqual(attempted, false);
+  assert.strictEqual(claimRestore(), null);
+  assert.strictEqual(service('finish_planner_restore', {id, lease, result: 'deleted'}).ok, false);
+  assert.strictEqual(master.getLastRow(), 3);
+  assert.strictEqual(service('begin_planner_restore_delete', {id, lease}).ok, true);
+  assert.strictEqual(display().planner_restore_status, 'processing');
+  assert.strictEqual(service('finish_planner_restore', {id, lease, result: 'deleted'}).ok, true);
+  assert.strictEqual(master.getLastRow(), 2);
+  assert.strictEqual(display().planner_restore_status, 'restored');
+  assert.strictEqual(admin(action, request).restore_status, 'restored');
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).ok, true);
+  assert.strictEqual(display().planner_queue_state, 'pending');
+});
+
+check('restore DELETE survives restart and rollback mode; stale lease cannot finalize', () => {
+  const {admin, service, master, restorePayload, claimRestore, receipt, expire} = completedRestoreFixture();
+  assert.strictEqual(admin('restore_transferred_record', {...restorePayload(), delete_planner_task: true}).ok, true);
+  const first = JSON.parse(claimRestore().body);
+  scriptProps.PLANNER_QUEUE_ENABLED = 'false';
+  assert.strictEqual(service('get_planner_queue_mode', {}).legacy_create_allowed, false);
+  assert.strictEqual(service('begin_planner_restore_delete', first).error, 'RESTORE_JOB_NOT_CURRENT');
+  assert.strictEqual(claimRestore(), null);
+  scriptProps.PLANNER_QUEUE_ENABLED = 'true';
+  assert.strictEqual(service('begin_planner_restore_delete', first).ok, true);
+  expire();
+  const second = JSON.parse(claimRestore().body);
+  assert.strictEqual(second.attempted, true);
+  assert.strictEqual(service('finish_planner_restore', {...first, result: 'deleted'}).ok, false);
+  const remove = master.deleteRow.bind(master);
+  master.deleteRow = row => { remove(row); throw Error('Fixture lost Sheet acknowledgment'); };
+  assert.strictEqual(service('finish_planner_restore', {...second, result: 'deleted'}).ok, false);
+  assert.strictEqual(receipt().state, 'delete_confirmed');
+  assert.strictEqual(claimRestore(), null);
+  assert.strictEqual(receipt().state, 'restored');
+});
+
+check('ambiguous task identity leaves Sheets untouched and blocks further restore and transfer', () => {
+  const {admin, service, master, restorePayload, display, claimRestore} = completedRestoreFixture();
+  assert.strictEqual(admin('restore_transferred_record', {...restorePayload(), delete_planner_task: true}).ok, true);
+  const job = JSON.parse(claimRestore().body);
+  assert.strictEqual(service('finish_planner_restore', {...job, result: 'review'}).ok, true);
+  assert.strictEqual(master.getLastRow(), 3);
+  assert.strictEqual(display().planner_queue_state, 'review');
+  assert.strictEqual(display().planner_restore_status, 'review');
+  assert.strictEqual(admin('restore_transferred_record', restorePayload()).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).reason, 'restore_needs_review');
+});
 
 console.log('\n----------------------------------------');
 console.log(`TOTAL: ${pass + fail}, PASS: ${pass}, FAIL: ${fail}`);

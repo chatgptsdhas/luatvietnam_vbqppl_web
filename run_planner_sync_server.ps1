@@ -1,3 +1,8 @@
+param(
+    [ValidateSet('silent','interactive')][string]$GraphStartup,
+    [ValidateRange(1,65535)][int]$Port
+)
+
 $ErrorActionPreference = "Stop"
 
 $ProjectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -25,4 +30,8 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $env:PYTHONIOENCODING = "utf-8"
 $env:PYTHONUTF8 = "1"
 
-& $PythonExe @PythonArgs ".\planner_sync_server.py"
+$serverArgs = @()
+if ($GraphStartup) { $serverArgs += @('--graph-startup', $GraphStartup) }
+if ($Port) { $serverArgs += @('--port', $Port) }
+& $PythonExe @PythonArgs (Join-Path $ProjectDir 'planner_sync_server.py') @serverArgs
+exit $LASTEXITCODE

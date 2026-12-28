@@ -196,6 +196,18 @@ def build_updates(task: dict, details: dict) -> dict:
     return updates
 
 
+def write_planner_status(record: dict, updates: dict) -> None:
+    webapp_post(VBQPPL_UPDATE_ACTION, {
+        "row_number": record.get("_rowNumber"),
+        "planner_record": {
+            "so_hieu": str(record.get("Số hiệu") or "").strip(),
+            "task_id": str(record.get("Planner Task ID") or "").strip(),
+            "version": record.get("planner_restore_version", ""),
+        },
+        "updates": updates,
+    })
+
+
 def sync_planner_to_webapp(limit: int = 0, dry_run: bool = False) -> dict:
     records = get_records()
     records_to_process: list[dict] = []
@@ -203,6 +215,9 @@ def sync_planner_to_webapp(limit: int = 0, dry_run: bool = False) -> dict:
     deleted_cleanup_candidates: list[dict] = []
 
     for record in records:
+        if record.get("planner_restore_status") in {"queued", "processing", "review"}:
+            skipped.append({"row_number": record.get("_rowNumber"), "reason": "restore_pending"})
+            continue
         if needs_deleted_task_cleanup(record):
             deleted_cleanup_candidates.append(record)
             continue
@@ -265,7 +280,7 @@ def sync_planner_to_webapp(limit: int = 0, dry_run: bool = False) -> dict:
         updates = deleted_task_workflow_updates()
         try:
             print(f"Dọn workflow stale của task Planner đã xóa row={row_number} | so_hieu={so_hieu}")
-            webapp_post(VBQPPL_UPDATE_ACTION, {"row_number": row_number, "updates": updates})
+            write_planner_status(record, updates)
             deleted_cleanup_updated.append({"row_number": row_number, "so_hieu": so_hieu, "updates": updates})
         except Exception as exc:
             print(f"  Không thể dọn workflow stale: {exc}")
@@ -281,17 +296,14 @@ def sync_planner_to_webapp(limit: int = 0, dry_run: bool = False) -> dict:
             task = graph_request(token, "GET", f"/planner/tasks/{task_id}") or {}
             details = graph_request(token, "GET", f"/planner/tasks/{task_id}/details") or {}
             updates = build_updates(task, details)
-            webapp_post(VBQPPL_UPDATE_ACTION, {"row_number": row_number, "updates": updates})
+            write_planner_status(record, updates)
             updated.append({"row_number": row_number, "task_id": task_id, "updates": updates})
         except HTTPError as exc:
             if exc.response is not None and exc.response.status_code == 404:
                 print(f"  Task không tìm thấy trên Planner (404), đánh dấu đã xóa.")
                 updates = deleted_task_not_found_updates()
                 try:
-                    webapp_post(VBQPPL_UPDATE_ACTION, {
-                        "row_number": row_number,
-                        "updates": updates,
-                    })
+                    write_planner_status(record, updates)
                     not_found.append({"row_number": row_number, "task_id": task_id, "updates": updates})
                 except Exception as update_exc:
                     print(f"  Không thể cập nhật trạng thái đã xóa: {update_exc}")

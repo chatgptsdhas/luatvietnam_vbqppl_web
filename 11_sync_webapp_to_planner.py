@@ -94,7 +94,6 @@ def webapp_post(action: str, payload: dict) -> dict:
         break
 
     if response is not None:
-        print(f"WebApp API error URL: {url}")
         print(f"status_code: {response.status_code}")
     raise last_error or RuntimeError("WebApp API không phản hồi.")
 
@@ -310,13 +309,10 @@ def update_record_with_planner_info(record: dict, task_result: dict) -> dict:
         "Next Response Due": task_result["next_response_due"],
     }
 
-    return webapp_post(
-        VBQPPL_UPDATE_ACTION,
-        {
-            "row_number": row_number,
-            "updates": updates,
-        },
-    )
+    payload = {"row_number": row_number, "updates": updates}
+    if "_planner_job" in record:
+        payload["planner_job"] = record["_planner_job"]
+    return webapp_post(VBQPPL_UPDATE_ACTION, payload)
 
 
 def summarize_record(record: dict) -> dict:
@@ -400,13 +396,14 @@ def reconcile_vbqppl_sync_marker(task_id: str, *, dry_run: bool = False) -> dict
     return result
 
 
-def sync_record_to_planner(record: dict) -> tuple[dict | None, dict | None]:
+def sync_record_to_planner(record: dict, *, before_create=None) -> tuple[dict | None, dict | None]:
     row_number = record.get("_rowNumber")
     so_hieu = clean_text(record.get("Số hiệu"))
     print(f"Tạo Planner task cho row={row_number} | {so_hieu}")
     failure = {"row_number": row_number, "so_hieu": so_hieu, "task_id": "", "rollback_result": None}
     try:
-        task_result = create_planner_task_from_record(record)
+        task_result = (create_planner_task_from_record(record, before_create=before_create)
+                       if before_create else create_planner_task_from_record(record))
     except Exception as exc:
         return None, {**failure, "message": str(exc)}
 
@@ -417,6 +414,7 @@ def sync_record_to_planner(record: dict) -> tuple[dict | None, dict | None]:
             **failure,
             "message": task_result.get("message", "create_planner_task_from_record failed"),
             "rollback_result": task_result.get("rollback_result"),
+            "error_code": task_result.get("error_code", ""),
         }
 
     update_result = None

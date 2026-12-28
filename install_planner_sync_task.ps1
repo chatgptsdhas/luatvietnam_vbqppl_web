@@ -42,7 +42,10 @@ $action = New-ScheduledTaskAction `
     -WorkingDirectory $ProjectDir
 
 # Trigger: chay khi user dang nhap Windows
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser
+$triggers = @(
+    (New-ScheduledTaskTrigger -AtLogOn -User $CurrentUser),
+    (New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 30))
+)
 
 # Settings:
 # - ExecutionTimeLimit = 0 (TimeSpan.Zero) => KHONG GIOI HAN thoi gian chay (server song lien tuc)
@@ -70,7 +73,7 @@ $principal = New-ScheduledTaskPrincipal `
 Register-ScheduledTask `
     -TaskName $TaskName `
     -Action $action `
-    -Trigger $trigger `
+    -Trigger $triggers `
     -Settings $settings `
     -Principal $principal `
     -Description "Tu dong chay Planner Sync Server (localhost:8765) an nen khi dang nhap Windows, phuc vu WebApp VBQPPL tao task Planner sau khi chuyen van ban." `
@@ -79,6 +82,7 @@ Register-ScheduledTask `
 
 Write-Host "Da cai dat Scheduled Task '$TaskName' thanh cong."
 Write-Host "  - Trigger: At logon (user $CurrentUser)"
+Write-Host "  - Retry trigger: every 30 minutes, silent"
 Write-Host "  - Che do chay: AN HOAN TOAN (wscript.exe + pythonw.exe, khong co cua so)"
 Write-Host "  - ExecutionTimeLimit: khong gioi han"
 Write-Host "  - Restart on failure: 5 lan, cach nhau 1 phut"
