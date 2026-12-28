@@ -121,6 +121,14 @@ try {
         throw 'NEW_GRAPH_UNVERIFIED'
     }
     $result.outageSeconds = [math]::Round($outage.Elapsed.TotalSeconds, 2)
+    $result.startupTaskRearmed = $false
+    try {
+        Enable-ScheduledTask -TaskPath '\' -TaskName $TaskName | Out-Null
+        $result.startupTaskRearmed = [bool](Get-ScheduledTask -TaskPath '\' -TaskName $TaskName).Settings.Enabled
+    } catch {
+        throw 'STARTUP_TASK_REARM_FAILED'
+    }
+    if (-not $result.startupTaskRearmed) { throw 'STARTUP_TASK_REARM_FAILED' }
     $result.status = 'RECOVERED'
 } catch {
     $result.status = 'FAILED'

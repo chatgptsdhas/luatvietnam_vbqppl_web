@@ -12,6 +12,7 @@ Yêu cầu: Graph Explorer phải được cấp quyền Tasks.ReadWrite, Group.
 """
 
 import base64
+from inspect import signature
 import json
 import os
 import sys
@@ -184,7 +185,8 @@ def _await_verified_token(page, captured: list[str], validate, deadline: float) 
     return ""
 
 
-def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: str, validate=None) -> tuple[str, dict]:
+def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: str,
+                        validate=None, rejected_token: str = "") -> tuple[str, dict]:
     captured: list[str] = []
     auth_problem = ""
     navigation_failed = False
@@ -197,7 +199,8 @@ def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: 
             interactive_deadline = time.monotonic() + INTERACTIVE_LOGIN_TIMEOUT_SECONDS
 
             def offer(token):
-                if isinstance(token, str) and token not in captured and _token_has_min_lifetime(token):
+                if (isinstance(token, str) and token != rejected_token
+                        and token not in captured and _token_has_min_lifetime(token)):
                     captured.append(token)
 
             def on_request(request):
@@ -240,10 +243,10 @@ def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: 
             context.on("request", on_request)
             context.on("response", on_auth_response)
             context.on("requestfailed", on_auth_request_failed)
+            context.on("requestfinished", on_token_request_finished)
             if not headless:
                 context.route("https://graph.microsoft.com/**", lambda route: (
                     route.continue_() if route.request.method in {"GET", "OPTIONS"} else route.abort()))
-                context.on("requestfinished", on_token_request_finished)
                 print(f"Đăng nhập Graph Explorer bằng {display_account} và hoàn tất MFA nếu được yêu cầu; hệ thống tự kiểm tra Graph.")
             try:
                 response = page.goto(GRAPH_EXPLORER_URL, wait_until="networkidle" if headless else "domcontentloaded",
@@ -267,7 +270,8 @@ def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: 
             else:
                 token = _await_verified_token(page, captured, validate, interactive_deadline)
             if token:
-                return token, context.storage_state()
+                storage_options = {"indexed_db": True} if "indexed_db" in signature(context.storage_state).parameters else {}
+                return token, context.storage_state(**storage_options)
             if auth_problem:
                 raise GraphTokenError(auth_problem)
             if navigation_failed:
@@ -278,7 +282,7 @@ def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: 
 
 
 def get_token(login_hint: str = "", *, headless: bool = True, lock_timeout: float = 40,
-              force_login: bool = False, validate=None) -> str:
+              force_login: bool = False, validate=None, rejected_token: str = "") -> str:
     """Use the actual session and process cache. Only the login CLI opts into UI."""
     if force_login and headless:
         raise ValueError("Interactive mode is required for explicit login")
@@ -287,11 +291,11 @@ def get_token(login_hint: str = "", *, headless: bool = True, lock_timeout: floa
     path = _get_session_path(login_hint).resolve()
     try:
         token = "" if force_login else _cached_token(path)
-        if token:
+        if token and token != rejected_token:
             return token
         with lock_runtime_file(path, timeout=lock_timeout):
             token = "" if force_login else _cached_token(path)
-            if token:
+            if token and token != rejected_token:
                 return token
             state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
             if state is None and headless:
@@ -300,7 +304,8 @@ def get_token(login_hint: str = "", *, headless: bool = True, lock_timeout: floa
                 raise GraphTokenError("AUTH_PROVIDER_ERROR")
             display_account = login_hint.strip() or RUN_AS_EMAIL
             if headless:
-                token, refreshed_state = _refresh_in_browser(state, headless=True, display_account=display_account)
+                options = {"rejected_token": rejected_token} if rejected_token else {}
+                token, refreshed_state = _refresh_in_browser(state, headless=True, display_account=display_account, **options)
                 if validate is not None:
                     validate(token)
             else:

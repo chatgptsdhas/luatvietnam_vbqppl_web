@@ -552,6 +552,7 @@ def main() -> None:
     parser.add_argument("--host", default=os.getenv("PLANNER_SYNC_SERVER_HOST", DEFAULT_HOST))
     parser.add_argument("--port", type=int, default=int(os.getenv("PLANNER_SYNC_SERVER_PORT", str(DEFAULT_PORT))))
     parser.add_argument("--graph-startup", choices=("silent", "interactive"), default="silent")
+    parser.add_argument("--scheduled", action="store_true", help="Silent supervisor start; allow an existing healthy listener.")
     args = parser.parse_args()
 
     # This service is a browser-to-localhost bridge, never a LAN/Internet API.
@@ -560,24 +561,43 @@ def main() -> None:
     if args.host != DEFAULT_HOST:
         parser.error(f"--host must remain {DEFAULT_HOST}; Planner Sync Server is localhost-only.")
 
+    if args.scheduled and args.graph_startup != "silent":
+        parser.error("Scheduled startup must be silent.")
     if args.graph_startup == "interactive" and not has_operator_console():
         parser.error("Interactive Graph options require an operator terminal")
     address = (args.host, args.port)
+    from local_runtime_files import replace_runtime_json
+    from planner_graph_monitor import GRAPH_MESSAGES, local_http_healthy, probe_graph, startup_status_file
+
+    def record_startup(status):
+        if not args.scheduled and not graph_monitor_enabled():
+            return
+        path = startup_status_file(args.port)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            replace_runtime_json(path, {"status": status, "at": time.time()})
+        except OSError:
+            log_event("GRAPH_STARTUP_RECEIPT_FAILED")
+
     try:
         # Check for an existing listener before opening Graph Explorer.
         # The final bind repeats the check after authentication.
         with PlannerHTTPServer(address, PlannerSyncHandler, bind_and_activate=False) as check:
             check.server_bind()
-        from planner_graph_monitor import probe_graph
-
         status = probe_graph(interactive=args.graph_startup == "interactive")
         log_event("GRAPH_STARTUP_PROBE", status=status)
         if status != "HEALTHY":
+            if status in GRAPH_MESSAGES:
+                record_startup(status)
             parser.exit(1, "Planner Graph startup check failed.\n")
         http = PlannerHTTPServer(address, PlannerSyncHandler)
     except OSError:
+        if args.scheduled and local_http_healthy(args.port):
+            log_event("PLANNER_SCHEDULED_ALREADY_RUNNING")
+            return
         parser.exit(1, "Planner HTTP address is unavailable. Existing listeners were left running.\n")
     with http:
+        record_startup("HEALTHY")
         print(f"Planner sync server listening on http://{args.host}:{args.port}")
         print("POST /sync-webapp-to-planner and /delete-planner-task require a valid P0 HMAC envelope.")
         http.serve_forever()

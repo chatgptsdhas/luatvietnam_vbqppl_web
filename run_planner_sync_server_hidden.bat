@@ -31,7 +31,7 @@ if not defined PYTHONW_EXE (
 )
 
 echo ==== %date% %time% Planner Sync Server starting (%PYTHONW_EXE%) ==== >> "%LOG_FILE%"
-"%PYTHONW_EXE%" "%~dp0planner_sync_server.py" --graph-startup silent >> "%LOG_FILE%" 2>&1
+"%PYTHONW_EXE%" "%~dp0planner_sync_server.py" --graph-startup silent --scheduled >> "%LOG_FILE%" 2>&1
 set "SERVER_EXIT=%errorlevel%"
 echo ==== %date% %time% Planner Sync Server stopped (exit code %SERVER_EXIT%) ==== >> "%LOG_FILE%"
 

@@ -45,14 +45,31 @@ class TestGraphProbe(unittest.TestCase):
         self.get.assert_not_called()
 
     def test_classifies_graph_failures_without_reading_the_response_body(self):
-        for code, expected in [(401, "SESSION_EXPIRED"), (403, "PERMISSION_DENIED"), (429, "RATE_LIMITED"),
+        for code, expected in [(403, "PERMISSION_DENIED"), (429, "RATE_LIMITED"),
                                (500, "GRAPH_SERVER_ERROR"), (503, "GRAPH_SERVER_ERROR"), (404, "PLAN_UNAVAILABLE")]:
             with self.subTest(code=code):
                 response = Mock(status_code=code)
                 self.get.return_value = response
                 self.assertEqual(monitor.probe_graph(), expected)
                 response.json.assert_not_called()
-        self.invalidate.assert_called_once_with("fixture-token")
+        self.invalidate.assert_not_called()
+
+    def test_unauthorized_retries_silently_and_preserves_the_distinction_from_network_errors(self):
+        from unittest.mock import call
+
+        for replacement, expected in (("fixture-refreshed", "HEALTHY"),
+                                      (auth.GraphTokenError("NETWORK_ERROR"), "NETWORK_ERROR"),
+                                      (auth.GraphSessionExpired(), "SESSION_EXPIRED")):
+            with self.subTest(expected=expected):
+                self.token.reset_mock()
+                self.invalidate.reset_mock()
+                self.token.side_effect = ["fixture-token", replacement]
+                self.get.side_effect = [Mock(status_code=401),
+                                        Mock(status_code=200, **{"json.return_value": {"id": "fixture-plan"}})]
+                self.assertEqual(monitor.probe_graph(), expected)
+                self.token.assert_has_calls([call(headless=True, lock_timeout=0),
+                                             call(headless=True, lock_timeout=0, rejected_token="fixture-token")])
+                self.invalidate.assert_called_once_with("fixture-token")
 
     def test_network_failure_and_invalid_success(self):
         self.get.side_effect = requests.ConnectionError("private-url")
@@ -123,6 +140,8 @@ class TestNotifications(unittest.TestCase):
                 self.assertEqual(result["action"], action)
                 if status == "HEALTHY" and action == "notify":
                     self.assertIn("Đã khôi phục", result["title"])
+                if status == "SESSION_EXPIRED" and action == "notify":
+                    self.assertEqual(result["title"], "Cần khôi phục kết nối Microsoft Graph")
         state = json.loads(self.state_file.read_text())
         self.assertEqual(set(state), {"status", "changed_at"})
         self.assertEqual(state["status"], "HEALTHY")
@@ -132,6 +151,17 @@ class TestNotifications(unittest.TestCase):
         self.assertFalse(self.state_file.exists())
         self.assertEqual(self.check("LOCAL_SERVER_DOWN")["action"], "notify")
         self.assertEqual(self.check("LOCAL_SERVER_DOWN")["action"], "unchanged")
+
+    def test_startup_failure_keeps_authentication_and_network_alerts_distinct(self):
+        startup = self.dir / "startup.json"
+        with patch.object(monitor, "startup_status_file", return_value=startup):
+            replace_runtime_json(startup, {"at": monitor.time.time(), "status": "NETWORK_ERROR"})
+            self.assertEqual(self.check("LOCAL_SERVER_DOWN")["status"], "NETWORK_ERROR")
+            replace_runtime_json(startup, {"at": monitor.time.time(), "status": "SESSION_EXPIRED"})
+            self.assertEqual(self.check("LOCAL_SERVER_DOWN")["title"], monitor.RECOVERY_TITLE)
+            self.assertEqual(self.check("LOCAL_SERVER_DOWN")["action"], "unchanged")
+            replace_runtime_json(startup, {"at": 0, "status": "SESSION_EXPIRED"})
+            self.assertEqual(self.check("LOCAL_SERVER_DOWN")["status"], "LOCAL_SERVER_DOWN")
 
 
 class TestLocalIntegration(unittest.TestCase):

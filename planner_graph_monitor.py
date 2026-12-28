@@ -19,9 +19,12 @@ from planner_sync_security import sign_request
 
 PROJECT_DIR = Path(__file__).resolve().parent
 PROBE_PATH = "/graph-session-status"
+STARTUP_STATUS_MAX_AGE_SECONDS = 45 * 60
+RECOVERY_TITLE = "Cần khôi phục kết nối Microsoft Graph"
+RECOVERY_SHORTCUT = "Khoi phuc Microsoft Graph.lnk"
 GRAPH_MESSAGES = {
     "HEALTHY": "Máy chủ đã đọc được Microsoft Planner bằng phiên hiện hành.",
-    "SESSION_EXPIRED": "Phiên Microsoft Graph cần đăng nhập lại. Người vận hành chạy recover_planner_sync_server.ps1 trong console Windows.",
+    "SESSION_EXPIRED": f"Không thể tự khôi phục phiên. Mở shortcut {RECOVERY_SHORTCUT} trên màn hình để đăng nhập.",
     "PERMISSION_DENIED": "Phiên Microsoft Graph không có quyền đọc plan Planner đích.",
     "NETWORK_ERROR": "Máy chủ không kết nối được dịch vụ xác thực hoặc Microsoft Graph.",
     "GRAPH_NO_RESPONSE": "Microsoft Graph không phản hồi trong thời gian chờ.",
@@ -32,7 +35,7 @@ GRAPH_MESSAGES = {
 }
 MESSAGES = {
     **GRAPH_MESSAGES,
-    "LOCAL_SERVER_DOWN": "Planner Sync Server không phản hồi HTTP. Kiểm tra log khởi động; nếu cần đăng nhập, dùng recover_planner_sync_server.ps1.",
+    "LOCAL_SERVER_DOWN": "Planner Sync Server không phản hồi HTTP. Kiểm tra tác vụ và log khởi động.",
     "LOCAL_PROBE_UNAVAILABLE": "Planner Sync Server chưa sẵn sàng cho phép kiểm tra phiên.",
     "LOCAL_PROBE_ERROR": "Planner Sync Server gặp lỗi khi kiểm tra phiên Microsoft Graph.",
     "LOCAL_PROBE_TIMEOUT": "Planner Sync Server còn hoạt động nhưng phép kiểm tra Graph không phản hồi kịp.",
@@ -93,8 +96,16 @@ def probe_graph(*, interactive: bool = False) -> str:
         return "AUTH_PROVIDER_ERROR"
 
     status = read_plan(token, plan_id)
+    if status != "SESSION_EXPIRED":
+        return status
+    invalidate_cached_token(token)
+    try:
+        refreshed = get_token(headless=True, lock_timeout=0, rejected_token=token)
+    except GraphTokenError as exc:
+        return exc.status if exc.status in GRAPH_MESSAGES or exc.status == "SESSION_BUSY" else "AUTH_PROVIDER_ERROR"
+    status = read_plan(refreshed, plan_id)
     if status == "SESSION_EXPIRED":
-        invalidate_cached_token(token)
+        invalidate_cached_token(refreshed)
     return status
 
 
@@ -117,19 +128,26 @@ def read_plan(token: str, plan_id: str) -> str:
     return "HEALTHY" if isinstance(data, dict) and data.get("id") == plan_id else "PLAN_UNAVAILABLE"
 
 
-def probe_local(port: int, secret: str) -> str:
+def local_http_healthy(port: int) -> bool:
     base = f"http://127.0.0.1:{port}"
     with requests.Session() as http:
         http.trust_env = False
         try:
             result = http.get(base + "/health", timeout=5, allow_redirects=False)
             health = result.json()
-            if (result.status_code != 200 or not isinstance(health, dict)
-                    or health.get("ok") is not True or health.get("service") != "planner_sync_server"):
-                return "LOCAL_SERVER_DOWN"
+            return (result.status_code == 200 and isinstance(health, dict)
+                    and health.get("ok") is True and health.get("service") == "planner_sync_server")
         except (requests.RequestException, ValueError):
-            return "LOCAL_SERVER_DOWN"
+            return False
 
+
+def probe_local(port: int, secret: str) -> str:
+    if not local_http_healthy(port):
+        return "LOCAL_SERVER_DOWN"
+
+    base = f"http://127.0.0.1:{port}"
+    with requests.Session() as http:
+        http.trust_env = False
         if not secret:
             return "LOCAL_PROBE_UNAVAILABLE"
         body = b"{}"
@@ -154,11 +172,32 @@ def probe_local(port: int, secret: str) -> str:
             return "LOCAL_PROBE_ERROR"
 
 
+def startup_status_file(port: int) -> Path:
+    return PROJECT_DIR / "logs" / f"planner_graph_startup_{port}.json"
+
+
+def status_without_listener(port: int) -> str:
+    try:
+        data = json.loads(startup_status_file(port).read_text(encoding="utf-8"))
+        updated = data.get("at")
+        status = data.get("status")
+        if (type(updated) in (int, float) and 0 <= time.time() - updated <= STARTUP_STATUS_MAX_AGE_SECONDS
+                and isinstance(status, str) and status in GRAPH_MESSAGES and status != "HEALTHY"):
+            return status
+    except (OSError, ValueError, AttributeError):
+        pass
+    return "LOCAL_SERVER_DOWN"
+
+
 def check(port: int, secret: str, state_file: Path, *, check_only: bool) -> dict:
-    if check_only:
-        return {"action": "check_only", "status": probe_local(port, secret)}
-    with lock_runtime_file(state_file, timeout=0):
+    def observed_status():
         status = probe_local(port, secret)
+        return status_without_listener(port) if status == "LOCAL_SERVER_DOWN" else status
+
+    if check_only:
+        return {"action": "check_only", "status": observed_status()}
+    with lock_runtime_file(state_file, timeout=0):
+        status = observed_status()
         if status == "SESSION_BUSY":
             return {"action": "skip", "status": status}
         try:
@@ -174,7 +213,12 @@ def check(port: int, secret: str, state_file: Path, *, check_only: bool) -> dict
         replace_runtime_json(state_file, {"status": status, "changed_at": datetime.now(timezone.utc).isoformat()})
         if previous is None and status == "HEALTHY":
             return {"action": "initialized", "status": status}
-        title = "VBQPPL | Đã khôi phục kết nối Planner" if status == "HEALTHY" else "VBQPPL | Cảnh báo Planner"
+        if status == "SESSION_EXPIRED":
+            title = RECOVERY_TITLE
+        elif status == "HEALTHY":
+            title = "VBQPPL | Đã khôi phục kết nối Planner"
+        else:
+            title = "VBQPPL | Cảnh báo Planner"
         return {"action": "notify", "status": status, "title": title, "body": MESSAGES[status]}
 
 
