@@ -82,7 +82,8 @@ class StartupTests(unittest.TestCase):
         module.sync_single_webapp_record_to_planner.return_value = {"ok": True}
         with (patch.dict(os.environ, {"PLANNER_SYNC_SHARED_SECRET": TEST_SECRET}),
               patch.object(server, "get_sync_module", return_value=module),
-              patch.object(monitor, "probe_graph", side_effect=["SESSION_EXPIRED", "NETWORK_ERROR", "HEALTHY"]) as probe,
+              patch.object(server, "require_legacy_create_allowed"),
+              patch.object(monitor, "probe_graph", side_effect=["SESSION_EXPIRED", "HEALTHY"]) as probe,
               server.PlannerHTTPServer(("127.0.0.1", 0), server.PlannerSyncHandler) as listener):
             worker = threading.Thread(target=listener.serve_forever, daemon=True)
             worker.start()
@@ -108,8 +109,8 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 503)
                 self.assertEqual(response.json()["error_code"], "GRAPH_SESSION_EXPIRED")
                 response = post("/delete-planner-task", {**target, "planner_task_id": "fixture"})
-                self.assertEqual(response.status_code, 503)
-                self.assertEqual(response.json()["error_code"], "GRAPH_NOT_READY")
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["error_code"], "PLANNER_DELETE_SUSPENDED")
                 self.assertEqual(module.mock_calls, [])
 
                 self.assertEqual(post(sync_path, target).status_code, 200)
@@ -122,7 +123,7 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(response.json(), {"status": "DRAINING", "pid": os.getpid()})
                 self.assertEqual(post(sync_path, {**target, "dry_run": True}).json()["error_code"],
                                  "RESTART_IN_PROGRESS")
-                self.assertEqual(post("/delete-planner-task", {**target, "planner_task_id": "fixture"}).status_code, 503)
+                self.assertEqual(post("/delete-planner-task", {**target, "planner_task_id": "fixture"}).status_code, 409)
                 listener.restart_deadline = 0
                 self.assertEqual(post(sync_path, {**target, "dry_run": True}).status_code, 200)
             finally:

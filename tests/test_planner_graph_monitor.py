@@ -211,7 +211,8 @@ class TestLocalIntegration(unittest.TestCase):
         rid = monitor.uuid.uuid4().hex
         headers = {"Content-Type": "application/json", "X-P0-Timestamp": stamp, "X-P0-Request-Id": rid,
                    "X-P0-Signature": monitor.sign_request(stamp, rid, path, body, "fixture-secret")}
-        with patch.object(server, "get_sync_module", return_value=fake_sync):
+        with (patch.object(server, "get_sync_module", return_value=fake_sync),
+              patch.object(server, "require_legacy_create_allowed")):
             response = requests.post(f"http://127.0.0.1:{self.port}{path}", data=body, headers=headers, timeout=5)
         self.assertEqual(response.json()["error_code"], "GRAPH_SESSION_EXPIRED")
         self.assertNotIn("private-exception-body", response.text)
@@ -291,6 +292,28 @@ async function run() {
     assert.ok(!JSON.stringify(notices).includes('private-error'));
 }
 run().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+        result = subprocess.run(["node", "-e", node, str(monitor.PROJECT_DIR / "Dashboard" / "index.html")],
+                                capture_output=True, encoding="utf-8", timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is unavailable")
+    def test_dashboard_status_is_reproducible_in_new_browser_contexts(self):
+        node = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const html = fs.readFileSync(process.argv[1], 'utf8');
+const start = html.indexOf('function plannerQueueLabel(');
+const source = html.slice(start, html.indexOf('async function submitTransferredRestore(', start));
+const rows = [{planner_queue_state: 'pending'}, {planner_queue_state: 'created', 'Planner Task ID': 'fixture'},
+    {planner_queue_state: 'review', 'Planner Task ID': 'fixture'}, {}];
+for (let i = 0; i < 2; ++i) {
+    const browser = vm.createContext({rows: JSON.parse(JSON.stringify(rows))});
+    vm.runInContext(source, browser);
+    assert.deepEqual(rows.map(browser.plannerQueueLabel),
+        ['Đang chờ đồng bộ', 'Đã tạo task Planner', 'Cần đối soát', '']);
+}
 """
         result = subprocess.run(["node", "-e", node, str(monitor.PROJECT_DIR / "Dashboard" / "index.html")],
                                 capture_output=True, encoding="utf-8", timeout=15)

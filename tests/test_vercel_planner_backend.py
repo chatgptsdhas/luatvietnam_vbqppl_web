@@ -149,6 +149,7 @@ class GraphRecoveryIdempotencyTests(unittest.TestCase):
         stack = self.enterContext(ExitStack())
         stack.enter_context(patch.dict(os.environ, ENV, clear=False))
         stack.enter_context(patch.object(ms_planner, "get_token", return_value="delegated-token"))
+        stack.enter_context(patch.object(ms_planner, "require_legacy_create_allowed"))
         stack.enter_context(patch.object(ms_planner, "resolve_next_response_due", return_value="01/08/2026"))
         # Keep all Graph calls local and observe every mutation, including rollback.
         self.graph = stack.enter_context(patch.object(ms_planner, "graph_request", side_effect=AssertionError("unexpected Graph call")))
@@ -185,6 +186,20 @@ class GraphRecoveryIdempotencyTests(unittest.TestCase):
         self.assert_reconciliation(retry, "recovered-task-id")
         self.create.assert_called_once()
         self.assertEqual(3, self.find.call_count)
+
+    def test_queue_lost_graph_create_response_never_creates_twice_or_deletes(self):
+        row = record()
+        self.find.side_effect = [None, {"id": "fixture-existing"}]
+        fence = Mock()
+        self.graph.side_effect = requests.Timeout("fixture response lost after acceptance")
+        with patch.object(ms_planner, "create_task", wraps=self.real_create_task):
+            result = ms_planner.create_planner_task_from_record(row, before_create=fence)
+        self.assertEqual(result["message"], "EXISTING_TASK_REQUIRES_RECONCILIATION")
+        self.assertEqual(result["task_id"], "fixture-existing")
+        fence.assert_called_once_with()
+        self.graph.assert_called_once()
+        for mutation in self.mutations.values():
+            mutation.assert_not_called()
 
     def test_historical_title_match_is_never_created_updated_or_deleted(self):
         row = record()

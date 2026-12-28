@@ -23,6 +23,7 @@ except ImportError:
 
 from planner_sync_security import ReplayCache, SecurityValidationError, verify_request
 from operator_console import has_operator_console
+from planner_queue_policy import LegacyPlannerCreateDisabled, local_queue_enabled, require_legacy_create_allowed
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SYNC_SCRIPT_PATH = PROJECT_DIR / "11_sync_webapp_to_planner.py"
@@ -385,6 +386,13 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             with sync_lock:
                 if not self.sync_admitted():
                     return
+                if not dry_run:
+                    try:
+                        require_legacy_create_allowed()
+                    except LegacyPlannerCreateDisabled:
+                        self.write_json(HTTPStatus.CONFLICT, {"ok": False, "error_code": "PLANNER_QUEUE_REQUIRED",
+                            "message": "Direct Planner creation is unavailable. Use the authorized queue."})
+                        return
                 if not dry_run and not self.graph_write_allowed(correlation_id):
                     return
                 module = get_sync_module()
@@ -466,60 +474,12 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             self.check_content_type()
             raw_body = self.read_raw_body()
             self.verify_signed_request(raw_body)
-            payload = self.parse_json_body(raw_body)
-
-            planner_task_id = str(payload.get("planner_task_id", "") or payload.get("task_id", "") or "").strip()
-            so_hieu = str(payload.get("so_hieu", "") or "").strip()
-            ten_van_ban = str(payload.get("ten_van_ban", "") or "").strip()
-            deleted_at = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
-
-            if not planner_task_id:
-                result = {
-                    "ok": True,
-                    "deleted": False,
-                    "planner_task_id": "",
-                    "so_hieu": so_hieu,
-                    "ten_van_ban": ten_van_ban,
-                    "deleted_at": deleted_at,
-                    "message": "Không có Planner Task ID để xóa.",
-                    "correlationId": correlation_id,
-                }
-                log_event("PLANNER_TASK_DELETE_RESULT", correlation_id=correlation_id, deleted=False, planner_task_id="")
-                self.write_json(HTTPStatus.OK, result)
-                return
-
-            import ms_planner
-
-            with sync_lock:
-                if not self.sync_admitted():
-                    return
-                if not self.graph_write_allowed(correlation_id):
-                    return
-                delete_result = ms_planner.delete_planner_task(planner_task_id, expected_so_hieu=so_hieu)
-
-            result = {
-                "ok": bool(delete_result.get("ok")),
-                "deleted": bool(delete_result.get("ok")),
-                "planner_task_id": planner_task_id,
-                "so_hieu": so_hieu,
-                "ten_van_ban": ten_van_ban,
-                "deleted_at": deleted_at,
-                "delete_result": delete_result,
-                "message": delete_result.get("message", ""),
+            self.parse_json_body(raw_body)
+            self.write_json(HTTPStatus.CONFLICT, {
+                "ok": False, "error_code": "PLANNER_DELETE_SUSPENDED",
+                "message": "Planner deletion during restore is temporarily suspended.",
                 "correlationId": correlation_id,
-            }
-            log_event(
-                "PLANNER_TASK_DELETE_RESULT",
-                correlation_id=correlation_id,
-                deleted=result["deleted"],
-                planner_task_id=planner_task_id,
-            )
-
-            if not result["ok"]:
-                self.write_json(HTTPStatus.BAD_REQUEST, result)
-                return
-
-            self.write_json(HTTPStatus.OK, result)
+            })
         except SecurityValidationError as sec_err:
             self.discard_unread_request_body()
             self.write_security_error(correlation_id, sec_err)
@@ -605,7 +565,7 @@ def main() -> None:
         print(f"Planner sync server listening on http://{args.host}:{args.port}")
         print("POST /sync-webapp-to-planner and /delete-planner-task require a valid P0 HMAC envelope.")
         stop_queue = threading.Event()
-        if os.getenv("PLANNER_QUEUE_ENABLED", "").strip().lower() == "true":
+        if local_queue_enabled():
             from planner_queue_worker import run
 
             secret = get_shared_secret()

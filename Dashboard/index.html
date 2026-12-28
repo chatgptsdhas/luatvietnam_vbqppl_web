@@ -3019,8 +3019,6 @@
     // nguyên vẹn tới Planner Sync Server đang bind ở localhost.
     const WEBAPP_URL = "/api/webapp";
     const TOKEN = "";
-    const PLANNER_SYNC_SERVER_URL = localStorage.getItem('plannerSyncServerUrl') || 'http://127.0.0.1:8765/sync-webapp-to-planner';
-    const PLANNER_SYNC_SERVER_BASE_URL = PLANNER_SYNC_SERVER_URL.replace(/\/sync-webapp-to-planner\/?$/, '');
     const WEBAPP_REQUEST_MAX_ATTEMPTS = 3;
     const WEBAPP_REQUEST_RETRY_DELAY_MS = 500;
 
@@ -6496,6 +6494,8 @@
                 ? `<a href="${linkVanBan}" target="_blank" class="doc-link" title="Mở văn bản gốc">${rawSoHieu}</a>`
                 : `<span style="font-weight:600;">${rawSoHieu}</span>`;
 
+            const plannerLabel = plannerQueueLabel(row);
+            const plannerLabelHtml = plannerLabel ? '<div class="doc-meta">' + escapeHtml(plannerLabel) + '</div>' : '';
             let actionsHtml = '';
             if (currentTab === 'pending') {
                 const trangThaiDuyet = String(row['Trạng thái duyệt'] || '').trim();
@@ -6528,7 +6528,9 @@
                     </button>
                 `;
             } else if (currentTab === 'transferred') {
-                if (row._vbqpplMatch) {
+                if (row.planner_queue_state === 'review') {
+                    actionsHtml = '<span>Khôi phục tạm khóa</span>';
+                } else if (row._vbqpplMatch) {
                     actionsHtml = `
                         <button class="btn-outline-primary" id="btn-restore-${rId}" onclick="restoreTransferredRow(${rId})" title="Xóa khỏi sheet VBQPPL">
                             <i class="fa-solid fa-rotate-left"></i> Khôi phục
@@ -6584,7 +6586,7 @@
                     <td style="text-align: center;">
                         <span class="badge ${isExpired ? (rawLoai.includes('Chờ xóa') ? 'badge-orange' : 'badge-gray') : getBadgeClass(rawLoai)}">${rawLoai}</span>
                     </td>
-                    <td><div class="doc-title">${rawTenVanBan}</div></td>
+                    <td><div class="doc-title">${rawTenVanBan}</div>${plannerLabelHtml}</td>
                     <td style="text-align: right; white-space: nowrap;">
                         ${actionsHtml}
                     </td>
@@ -6704,28 +6706,6 @@
     // =====================================================================
     // HÀM transferRow — Gọi API transfer_record sau khi saveEdit thành công
     // =====================================================================
-    // Apps Script ký envelope sau khi tự xác thực admin session. Frontend chỉ chuyển
-    // body/header đã ký, không biết và không thể tự tạo shared secret.
-    async function fetchPlannerSyncEnvelope_(path, envelopePayload) {
-        const response = await fetchWebApp(WEBAPP_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(withAdminSession({
-                token: TOKEN,
-                action: 'request_planner_sync_envelope',
-                payload: { path: path, envelope_payload: envelopePayload }
-            }))
-        });
-        const result = await response.json();
-        if (handleAdminSessionResponse(result)) {
-            throw new Error('Phiên quản trị đã hết hạn, vui lòng đăng nhập lại.');
-        }
-        if (!result.ok || !result.envelope) {
-            throw new Error(result.message || 'Không lấy được envelope ký cho Planner Sync Server.');
-        }
-        return result.envelope;
-    }
-
     async function transferRecordToVbqppl(rowNumber) {
         const response = await fetchWebApp(WEBAPP_URL, {
             method: 'POST',
@@ -6914,185 +6894,68 @@
         }
     }
 
-    async function hydrateTransferredPlannerFields(rowData) {
-        if (!rowData || String(rowData['Planner Task ID'] || '').trim()) return rowData;
-
-        const vbqpplRowNumber = rowData._vbqpplRowNumber ? Number(rowData._vbqpplRowNumber) : 0;
-        const soHieu = String(rowData['Số hiệu'] || '').trim();
-        if (!vbqpplRowNumber && !soHieu) return rowData;
-
-        try {
-            const result = await postWebAppAction('get_all_records');
-            const records = result.data || [];
-            const matched = records.find(item => {
-                if (vbqpplRowNumber && Number(item._rowNumber) === vbqpplRowNumber) return true;
-                return soHieu && String(item['Số hiệu'] || '').trim() === soHieu;
-            });
-
-            if (!matched) return rowData;
-
-            [
-                'Planner Task ID',
-                'Planner Plan ID',
-                'Planner Bucket ID',
-                'Planner Bucket Name',
-                'Planner Task URL',
-                'Planner Sync Status',
-                'Planner Last Sync',
-                'Current PIC',
-                'Current Checkpoint',
-                'Next Response Due'
-            ].forEach(fieldName => {
-                if (Object.prototype.hasOwnProperty.call(matched, fieldName)) {
-                    rowData[fieldName] = matched[fieldName];
-                }
-            });
-            return rowData;
-        } catch (error) {
-            console.warn('[restoreTransferredRow] Không tải được thông tin Planner từ VBQPPL:', error);
-            return rowData;
+    function plannerQueueLabel(row) {
+        switch (row?.planner_queue_state) {
+            case 'pending': return 'Đang chờ đồng bộ';
+            case 'created': return 'Đã tạo task Planner';
+            case 'review': return 'Cần đối soát';
+            default: return '';
         }
     }
 
-    async function restoreTransferredRow(rowNumber) {
-        let rowData = currentRecords.find(r => r._rowNumber == rowNumber);
-        rowData = await hydrateTransferredPlannerFields(rowData);
-        const soHieu = String(rowData?.['Số hiệu'] || '').trim();
-        const idVanBan = String(rowData?.['ID VĂN BẢN'] || rowData?.['ID Văn bản'] || '').trim();
-        const tenVanBan = String(rowData?.['Tên văn bản'] || '').trim();
-        const plannerTaskId = String(rowData?.['Planner Task ID'] || '').trim();
-        const plannerTaskDeleted = isDeletedPlannerTaskStatus(rowData?.['Planner Sync Status']);
-        const vbqpplRowNumber = rowData?._vbqpplRowNumber || '';
-
-        if (!rowData || (!soHieu && !idVanBan)) {
-            showToast("Không thể khôi phục", "Không xác định được đúng văn bản cần xóa khỏi sheet VBQPPL.", "error");
-            return;
+    async function submitTransferredRestore(row) {
+        if (!row?.planner_restore_version || row.planner_queue_state === 'review') {
+            return {ok: false, message: 'Chưa đủ điều kiện khôi phục. Vui lòng tải lại hoặc đối soát.'};
         }
-
-        const plannerOptionHtml = plannerTaskId && !plannerTaskDeleted ? `
-            <label style="display:flex; gap:10px; align-items:flex-start; padding:12px; border:1px solid var(--border-color); border-radius:8px; background:#fff8e1; color:var(--text-main); font-size:13px; line-height:1.4;">
-                <input type="checkbox" id="restoreDeletePlannerTask" style="margin-top:2px;">
-                <span>
-                    <strong>Đồng thời xóa task Planner nếu có</strong><br>
-                    <span style="color:var(--text-muted);">Nếu chọn, hệ thống sẽ xóa task Planner trước. Nếu xóa task thất bại, dòng VBQPPL sẽ không bị xóa.</span>
-                </span>
-            </label>
-        ` : '';
-
-        openConfirmDialog({
-            messageHtml: `
-                <span>Khôi phục văn bản</span><br>
-                <strong style="color: var(--has-navy); font-size: 16px;">[${escapeHtml(soHieu || idVanBan)}]</strong><br><br>
-                <span>Thao tác này sẽ xóa dòng tương ứng khỏi sheet <b>VBQPPL</b>.</span><br>
-                <span>Sheet <b>VBQPPL_Nhap</b> không bị xóa hoặc cập nhật.</span><br>
-                <span>${plannerTaskDeleted
-                    ? 'Task Planner đã được đánh dấu đã xóa; khôi phục sẽ không yêu cầu xóa task Planner.'
-                    : plannerTaskId
-                        ? 'Nếu không chọn tùy chọn bên dưới, task Planner hiện có sẽ được giữ nguyên.'
-                        : 'Dòng này không có Planner Task ID nên không có tùy chọn xóa Planner.'}</span>
-            `,
-            confirmText: 'Xác nhận khôi phục',
-            extraHtml: plannerOptionHtml,
-            onConfirm: () => {
-                const shouldDeletePlannerTask = Boolean(document.getElementById('restoreDeletePlannerTask')?.checked);
-                executeRestoreTransferredRow({
-                    rowNumber,
-                    soHieu,
-                    idVanBan,
-                    tenVanBan,
-                    plannerTaskId,
-                    vbqpplRowNumber,
-                    deletePlannerTask: !plannerTaskDeleted && shouldDeletePlannerTask,
-                    plannerTaskDeleted
-                });
-            }
-        });
-    }
-
-    async function deletePlannerTaskForRestore({ plannerTaskId, soHieu, tenVanBan }) {
-        if (!plannerTaskId) {
-            return { ok: true, deleted: false, planner_task_id: '', message: 'Không có Planner Task ID để xóa.' };
-        }
-
-        const envelope = await fetchPlannerSyncEnvelope_('/delete-planner-task', {
-            planner_task_id: plannerTaskId,
-            so_hieu: soHieu,
-            ten_van_ban: tenVanBan
-        });
-        const response = await fetch(`${PLANNER_SYNC_SERVER_BASE_URL}/delete-planner-task`, {
+        const response = await fetchWebApp(WEBAPP_URL, {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-P0-Timestamp': envelope.timestamp,
-                'X-P0-Request-Id': envelope.requestId,
-                'X-P0-Signature': envelope.signature
-            },
-            body: envelope.body
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(withAdminSession({
+                token: TOKEN,
+                action: 'restore_transferred_record',
+                payload: {
+                    source_row_number: row._rowNumber,
+                    so_hieu: String(row['Số hiệu'] || '').trim(),
+                    id_van_ban: String(row['ID VĂN BẢN'] || row['ID Văn bản'] || '').trim(),
+                    planner_task_id: String(row['Planner Task ID'] || '').trim(),
+                    restore_version: row.planner_restore_version,
+                    restore_request_id: crypto.randomUUID()
+                }
+            }))
         });
-
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok || !result.ok) {
-            throw new Error(result.message || `Không xóa được task Planner (${response.status}).`);
-        }
+        const result = await response.json();
+        handleAdminSessionResponse(result);
         return result;
     }
 
-    async function logPlannerTaskDeleteResult(deleteResult) {
-        if (!deleteResult) return;
-        try {
-            await postWebAppAction('log_planner_task_delete_result', deleteResult);
-        } catch (error) {
-            console.warn('[restoreTransferredRow] Không ghi được log xóa Planner:', error);
+    function restoreTransferredRow(rowNumber) {
+        const row = currentRecords.find(item => item._rowNumber == rowNumber);
+        if (!row?.planner_restore_version || row.planner_queue_state === 'review') {
+            showToast('Chưa thể khôi phục', 'Vui lòng tải lại hoặc đối soát trạng thái Planner.', 'warning');
+            return;
         }
-    }
-
-    async function executeRestoreTransferredRow({ rowNumber, soHieu, idVanBan, tenVanBan, plannerTaskId, vbqpplRowNumber, deletePlannerTask, plannerTaskDeleted = false }) {
-        const btn = document.getElementById(`btn-restore-${rowNumber}`);
-        if (btn) { btn.disabled = true; btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i>`; }
- 
-        try {
-            let plannerDeleteResult = null;
-            if (deletePlannerTask && !plannerTaskDeleted) {
-                plannerDeleteResult = await deletePlannerTaskForRestore({ plannerTaskId, soHieu, tenVanBan });
-                await logPlannerTaskDeleteResult(plannerDeleteResult);
-            }
-
-            const response = await fetchWebApp(WEBAPP_URL, {
-                method: "POST",
-                headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify(withAdminSession({
-                    token: TOKEN,
-                    action: "restore_transferred_record",
-                    payload: {
-                        source_row_number: rowNumber,
-                        vbqppl_row_number: vbqpplRowNumber,
-                        so_hieu: soHieu,
-                        id_van_ban: idVanBan,
-                        planner_task_id: plannerTaskId,
-                        delete_planner_task: Boolean(deletePlannerTask),
-                        planner_delete_result: plannerDeleteResult
+        openConfirmDialog({
+            messageHtml: 'Khôi phục <b>' + escapeHtml(row['Số hiệu']) +
+                '</b> khỏi danh sách VBQPPL. Task Planner hiện có sẽ được giữ.',
+            confirmText: 'Xác nhận khôi phục',
+            onConfirm: async () => {
+                const button = document.getElementById('btn-restore-' + rowNumber);
+                if (button) button.disabled = true;
+                try {
+                    const result = await submitTransferredRestore(row);
+                    if (result.ok) {
+                        showToast('Đã khôi phục', result.message, 'success');
+                        removeRowFromUI(rowNumber);
+                    } else {
+                        showToast('Chưa thể khôi phục', result.message || 'Vui lòng tải lại hoặc đối soát.', 'warning');
                     }
-                }))
-            });
- 
-            const result = await response.json();
-            console.log('[restoreTransferredRow]', 'ok:', result.ok, '| tab:', currentTab);
-            if (result.ok) {
-                const successMessage = deletePlannerTask
-                    ? (plannerDeleteResult?.deleted
-                        ? 'Đã khôi phục và đã xóa task Planner.'
-                        : 'Đã khôi phục. Không có task Planner để xóa.')
-                    : 'Đã khôi phục, task Planner không bị xóa.';
-                showToast("Đã khôi phục!", result.message || successMessage, "success");
-                removeRowFromUI(rowNumber);
-            } else {
-                if (btn) { btn.disabled = false; btn.innerHTML = `<i class="fa-solid fa-rotate-left"></i> Khôi phục`; }
-                showToast(`Lỗi khôi phục`, result.message || 'Không rõ lỗi.', "error");
+                } catch (_) {
+                    showToast('Chưa xác nhận kết quả khôi phục', 'Tải lại để kiểm tra. Cần đối soát nếu trạng thái chưa rõ.', 'warning');
+                } finally {
+                    if (button) button.disabled = false;
+                }
             }
-        } catch (error) {
-            if (btn) { btn.disabled = false; btn.innerHTML = `<i class="fa-solid fa-rotate-left"></i> Khôi phục`; }
-            showToast("Lỗi khôi phục", error.message || "Không kết nối được máy chủ.", "error");
-        }
+        });
     }
 
     function removeRowFromUI(rowNumber) {
@@ -7277,26 +7140,9 @@
             const rowData = currentRecords.find(r => r._rowNumber === rowNum);
             const soHieu = String(rowData?.['Số hiệu'] || '').trim();
             const idVanBan = String(rowData?.['ID VĂN BẢN'] || rowData?.['ID Văn bản'] || '').trim();
-            const vbqpplRowNumber = rowData?._vbqpplRowNumber || '';
-            const soHieuLabel = soHieu || idVanBan || `Dòng ${rowNum}`;
+            const soHieuLabel = soHieu || idVanBan || ('Dòng ' + rowNum);
             try {
-                const response = await fetchWebApp(WEBAPP_URL, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                    body: JSON.stringify(withAdminSession({
-                        token: TOKEN,
-                        action: 'restore_transferred_record',
-                        payload: {
-                            source_row_number: rowNum,
-                            vbqppl_row_number: vbqpplRowNumber,
-                            so_hieu: soHieu,
-                            id_van_ban: idVanBan,
-                            delete_planner_task: false,
-                            planner_delete_result: null
-                        }
-                    }))
-                });
-                const result = await response.json();
+                const result = await submitTransferredRestore(rowData);
                 if (result.ok) {
                     success++;
                     removeRowFromUI(rowNum);
@@ -7408,7 +7254,10 @@
             ? `<a href="${escapeHtml(plannerTaskUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; margin: 0 0 8px 0; color: #1976d2; font-weight: 600; text-decoration: none;">Task đã được tạo trên Planner</a>`
             : `<p style="margin: 0 0 8px 0; color: #1976d2; font-weight: 600;">Task đã được tạo trên Planner</p>`;
 
-        const plannerHtml = plannerTaskId
+        const plannerLabel = plannerQueueLabel(rowData);
+        const plannerHtml = rowData.planner_queue_state === 'review' || rowData.planner_queue_state === 'pending'
+            ? '<p><strong>' + escapeHtml(plannerLabel) + '</strong></p>'
+            : plannerTaskId
             ? `
                 <div style="margin: 0 0 15px 0;">
                     <h4 style="color: #1976d2; margin: 0 0 10px 0; font-size: 15px;">

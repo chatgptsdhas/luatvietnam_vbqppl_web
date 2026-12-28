@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import requests
 from dotenv import load_dotenv
 from get_token_browser import GraphSessionExpired, get_token, invalidate_cached_token
+from planner_queue_policy import require_legacy_create_allowed
 
 
 GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
@@ -322,12 +323,16 @@ def convert_ddmmyyyy_to_utc_due_datetime(value: str) -> str:
     return utc_due_datetime.isoformat().replace("+00:00", "Z")
 
 
-def create_task(token: str, record: dict) -> dict:
+def create_task(token: str, record: dict, *, before_create=None) -> dict:
     body = {
         "planId": get_required_env("PLANNER_PLAN_ID"),
         "bucketId": get_required_env("PLANNER_BUCKET_ID_PHAP_CHE"),
         "title": build_title(record),
     }
+    if before_create is None:
+        require_legacy_create_allowed()
+    else:
+        before_create()
     return graph_request(token, "POST", "/planner/tasks", body=body) or {}
 
 
@@ -571,11 +576,10 @@ def create_planner_task_from_record(record: dict, *, before_create=None) -> dict
         if created_task:
             reused_existing = True
         else:
-            if before_create is not None:
-                before_create()
             try:
                 create_attempted = True
-                created_task = create_task(token, record)
+                created_task = (create_task(token, record, before_create=before_create)
+                                if before_create is not None else create_task(token, record))
             except Exception as exc:
                 if (before_create is not None and isinstance(exc, requests.HTTPError)
                         and exc.response is not None and exc.response.status_code in (401, 429)):

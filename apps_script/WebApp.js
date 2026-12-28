@@ -121,9 +121,11 @@ const ACTION_SECURITY_GROUP_ = {
   claim_planner_job: 'B',
   begin_planner_job: 'B',
   finish_planner_job: 'B',
+  get_planner_queue_mode: 'B',
 
   // C. Admin/write actions (từ Dashboard, cần đăng nhập quản trị viên)
   transfer_record: 'C',
+  restore_transferred_record: 'C',
   update_record: 'C',
   request_planner_sync_envelope: 'C',
   // Vercel backend gọi action này để xác thực admin_session trước các thao tác
@@ -162,7 +164,7 @@ function doPost(e) {
 
   try {
     const request = parseRequest_(e);
-    const isPlannerQueueAction = ['claim_planner_job', 'begin_planner_job', 'finish_planner_job'].includes(request.action);
+    const isPlannerQueueAction = ['get_planner_queue_mode', 'claim_planner_job', 'begin_planner_job', 'finish_planner_job'].includes(request.action);
     const isQueuedWriteback = request.action === 'update_vbqppl_record' && (request.payload || {}).planner_job;
     if (request.action !== 'import_vbqppl_nhap' && !isPlannerQueueAction && !isQueuedWriteback) {
       appendDebugLog_('REQUEST_RECEIVED', {
@@ -217,6 +219,8 @@ function doPost(e) {
         const transferResult = apiTransferRecord_(request.payload);
         return jsonResponse_(transferResult);
       }
+      case 'restore_transferred_record':
+        return jsonResponse_(apiRestoreTransferredRecord_(request.payload || {}));
 
       // Luồng 4: Cập nhật thông tin (Nút Sửa và Nút Bỏ qua) (nhóm C — cần admin session)
       case 'update_record': {
@@ -235,6 +239,9 @@ function doPost(e) {
       case 'begin_planner_job':
       case 'finish_planner_job':
         return jsonResponse_(apiPlannerJob_(request.action, request.payload || {}));
+      case 'get_planner_queue_mode':
+        return jsonResponse_({ ok: true, queue_enabled: plannerQueueEnabled_(),
+          legacy_create_allowed: plannerLegacyCreateAllowed_() });
 
       // Luồng 5: Lấy danh sách văn bản Không liên quan
       case 'get_irrelevant_records': {
@@ -295,7 +302,10 @@ function doPost(e) {
       case 'request_planner_sync_envelope': {
         const payload = request.payload || {};
         const path = String(payload.path || '');
-        if (path === '/sync-webapp-to-planner' && plannerQueueEnabled_()) {
+        if (path === '/delete-planner-task') {
+          throw new SecurityAuthError_('INVALID_REQUEST', 'Tạm khóa xóa task Planner khi khôi phục.');
+        }
+        if (path === '/sync-webapp-to-planner' && !plannerLegacyCreateAllowed_()) {
           throw new SecurityAuthError_('INVALID_REQUEST', 'Đồng bộ Planner được tiếp nhận khi chuyển văn bản.');
         }
         const cleanPayload = sanitizePlannerSyncEnvelopePayload_(path, payload.envelope_payload || {});
@@ -386,7 +396,7 @@ function apiGetPendingRecords_() {
     };
 
     headers.forEach((h, colIdx) => {
-      rowObj[h] = values[i][colIdx];
+      if (h !== PLANNER_RESTORE_COLUMN_ && h !== PLANNER_JOB_COLUMN_) rowObj[h] = values[i][colIdx];
     });
 
     pendingData.push(rowObj);
@@ -444,6 +454,14 @@ function apiTransferRecord_(payload) {
     const headersNhap = getHeaderInfo_(sheetNhap).headers;
     const rowValues = sheetNhap.getRange(rowNum, 1, 1, headersNhap.length).getValues()[0];
     const rowObj = headersNhap.reduce((acc, h, i) => { acc[h] = rowValues[i]; return acc; }, {});
+    if (restoreNeedsReview_(rowObj[PLANNER_RESTORE_COLUMN_])) {
+      return { ok: false, reason: 'restore_needs_review', message: 'Cần đối soát lần khôi phục trước khi chuyển lại.' };
+    }
+    const restoreReceipt = rowObj[PLANNER_RESTORE_COLUMN_] ? JSON.parse(rowObj[PLANNER_RESTORE_COLUMN_]) : null;
+    if (restoreReceipt && restoreReceipt.taskId) {
+      return { ok: false, reason: 'restore_retained_planner_task',
+        message: 'Văn bản còn task Planner được giữ khi khôi phục. Cần đối soát trước khi chuyển lại.' };
+    }
 
     // Bước 1. Kiểm tra thiếu trường
     const missing = WEBAPP_CONFIG.REQUIRED_FOR_TRANSFER.filter(k => !String(rowObj[k] || '').trim());
@@ -512,10 +530,33 @@ function apiTransferRecord_(payload) {
   }
 }
 const PLANNER_JOB_COLUMN_ = '_Planner Outbox';
+const PLANNER_RESTORE_COLUMN_ = '_Planner Restore';
 const PLANNER_JOB_PATH_ = '/planner-queue-job';
 
 function plannerQueueEnabled_() {
-  return getOptionalScriptProperty_('PLANNER_QUEUE_ENABLED', 'false').trim().toLowerCase() === 'true';
+  const value = getOptionalScriptProperty_('PLANNER_QUEUE_ENABLED', 'false').trim().toLowerCase();
+  if (value !== 'true' && value !== 'false') throw new Error('Invalid Planner queue configuration.');
+  return value === 'true';
+}
+
+function plannerLegacyCreateAllowed_() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return false;
+  try {
+    if (plannerQueueEnabled_()) return false;
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(WEBAPP_CONFIG.SHEET_VBQPPL);
+    if (!sheet) return false;
+    const index = getHeaderInfo_(sheet).headers.indexOf(PLANNER_JOB_COLUMN_);
+    if (index < 0 || sheet.getLastRow() < 2) return true;
+    return sheet.getRange(2, index + 1, sheet.getLastRow() - 1, 1).getValues().every(([raw]) => {
+      if (!raw) return true;
+      const job = parsePlannerJob_(raw);
+      return job && ['done', 'skipped'].includes(job.state) &&
+        constantTimeEquals_(String(job.proof || ''), plannerJobProof_(job));
+    });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function parsePlannerJob_(value) {
@@ -552,6 +593,128 @@ function plannerJobMatches_(entry) {
     String(entry.record['Số hiệu'] || '').trim() === entry.job.number;
 }
 
+function plannerDocumentKey_(record) {
+  const ids = [...new Set(documentIdsFromObject_(record))];
+  const number = String(record['Số hiệu'] || '').trim();
+  return ids.length === 1 && number ? JSON.stringify([ids[0], number]) : '';
+}
+
+function plannerRestoreVersion_(record, job) {
+  const key = plannerDocumentKey_(record);
+  return key ? sha256Hex_(JSON.stringify([key, String(record['Ngày chuyển trạng thái'] || ''), job ? job.id : ''])) : '';
+}
+
+function restoreNeedsReview_(raw) {
+  if (!raw) return false;
+  try { return JSON.parse(raw).state !== 'restored'; } catch (_) { return true; }
+}
+
+function plannerDisplayState_(record, job, raw, restoreReview) {
+  const task = String(record['Planner Task ID'] || '').trim();
+  const status = String(record['Planner Sync Status'] || '').trim();
+  if (restoreReview || (raw && !job)) return 'review';
+  if (job) {
+    if (job.state === 'review' || job.state === 'cancelled' ||
+        (job.state === 'processing' && (task || job.until <= Date.now()))) return 'review';
+    if (job.state === 'done' && (!task || task !== job.taskId || status !== 'Đã tạo task Planner')) return 'review';
+    if (['pending', 'leased', 'processing'].includes(job.state)) return task ? 'review' : 'pending';
+  }
+  if (!task || status === 'Đã xóa task Planner') return '';
+  return status === 'Đã tạo task Planner' ? 'created' : 'review';
+}
+
+function verifiedPlannerJob_(raw, record) {
+  const job = parsePlannerJob_(raw);
+  if (!job || !plannerJobMatches_({job, record})) return null;
+  try { return constantTimeEquals_(String(job.proof || ''), plannerJobProof_(job)) ? job : null; }
+  catch (_) { return null; }
+}
+
+function apiRestoreTransferredRecord_(payload) {
+  if (payload.delete_planner_task || payload.planner_delete_result) {
+    return {ok: false, error: 'PLANNER_DELETE_SUSPENDED', message: 'Tạm khóa xóa task Planner khi khôi phục.'};
+  }
+  const row = Number(payload.source_row_number);
+  const requestId = String(payload.restore_request_id || '');
+  const key = JSON.stringify([String(payload.id_van_ban || '').trim(), String(payload.so_hieu || '').trim()]);
+  if (!Number.isInteger(row) || row < 2 || !/^[a-f0-9-]{36}$/i.test(requestId) ||
+      !/^[a-f0-9]{64}$/.test(String(payload.restore_version || ''))) {
+    return {ok: false, error: 'RESTORE_INVALID_IDENTITY', message: 'Không xác minh được định danh văn bản.'};
+  }
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return {ok: false, error: 'RESTORE_BUSY', message: 'Hệ thống bận, vui lòng thử lại.'};
+  let receiptCell, receipt;
+  try {
+    if (!plannerQueueEnabled_()) return {ok: false, error: 'RESTORE_QUEUE_DISABLED', message: 'Chưa bật chế độ khôi phục có kiểm soát.'};
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const intake = ss.getSheetByName(WEBAPP_CONFIG.SHEET_NHAP);
+    const master = ss.getSheetByName(WEBAPP_CONFIG.SHEET_VBQPPL);
+    const sourceHeaders = getHeaderInfo_(intake).headers;
+    if (row > intake.getLastRow()) return {ok: false, error: 'RESTORE_SOURCE_CHANGED', message: 'Dòng nguồn đã thay đổi.'};
+    const values = intake.getRange(row, 1, 1, sourceHeaders.length).getValues()[0];
+    const source = Object.fromEntries(sourceHeaders.map((label, i) => [label, values[i]]));
+    if (plannerDocumentKey_(source) !== key || source['Trạng thái xử lý'] !== 'Đã chuyển') {
+      return {ok: false, error: 'RESTORE_SOURCE_CHANGED', message: 'Dòng nguồn đã thay đổi.'};
+    }
+    const previous = source[PLANNER_RESTORE_COLUMN_];
+    if (restoreNeedsReview_(previous)) {
+      return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Cần đối soát lần khôi phục trước.'};
+    }
+    if (previous && JSON.parse(previous).id === requestId && JSON.parse(previous).version === payload.restore_version) {
+      return {ok: true, message: 'Đã khôi phục văn bản và giữ nguyên task Planner nếu có.'};
+    }
+    const headers = getHeaderInfo_(master).headers;
+    const records = master.getLastRow() < 2 ? [] : master.getRange(2, 1, master.getLastRow() - 1, headers.length).getValues();
+    const matches = records.map((values, index) => ({row: index + 2,
+      data: Object.fromEntries(headers.map((label, i) => [label, values[i]]))}))
+      .filter(item => plannerDocumentKey_(item.data) === key);
+    if (matches.length !== 1) {
+      return {ok: false, error: 'RESTORE_TARGET_UNVERIFIED', message: 'Không xác định được duy nhất một dòng VBQPPL.'};
+    }
+    const target = matches[0];
+    const raw = target.data[PLANNER_JOB_COLUMN_];
+    const job = verifiedPlannerJob_(raw, target.data);
+    const task = String(target.data['Planner Task ID'] || '').trim();
+    if (plannerRestoreVersion_(target.data, job) !== payload.restore_version ||
+        task !== String(payload.planner_task_id || '').trim()) {
+      return {ok: false, error: 'RESTORE_TARGET_CHANGED', message: 'Thông tin đã thay đổi. Vui lòng tải lại.'};
+    }
+    if ((job && job.state === 'processing') || plannerDisplayState_(target.data, job, raw, false) === 'review') {
+      return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Planner đang xử lý hoặc cần đối soát.'};
+    }
+
+    let receiptColumn = sourceHeaders.indexOf(PLANNER_RESTORE_COLUMN_) + 1;
+    if (!receiptColumn) {
+      if (sourceHeaders.length === intake.getMaxColumns()) intake.insertColumnAfter(sourceHeaders.length);
+      receiptColumn = sourceHeaders.length + 1;
+      intake.getRange(1, receiptColumn).setValue(PLANNER_RESTORE_COLUMN_);
+    }
+    receiptCell = intake.getRange(row, receiptColumn);
+    receipt = {id: requestId, version: payload.restore_version, state: 'review',
+      taskId: target.data['Planner Sync Status'] === 'Đã xóa task Planner' ? '' : task};
+    if (job && ['pending', 'leased'].includes(job.state)) {
+      job.state = 'cancelled';
+      job.reason = 'RESTORE_REQUESTED';
+      job.proof = plannerJobProof_(job);
+      master.getRange(target.row, headers.indexOf(PLANNER_JOB_COLUMN_) + 1).setValue(JSON.stringify(job));
+    }
+    receiptCell.setValue(JSON.stringify(receipt));
+    SpreadsheetApp.flush();
+    master.deleteRow(target.row);
+    SpreadsheetApp.flush();
+    receiptCell.setValue(JSON.stringify({...receipt, state: 'restored'}));
+    SpreadsheetApp.flush();
+    return {ok: true, message: 'Đã khôi phục văn bản và giữ nguyên task Planner nếu có.'};
+  } catch (_) {
+    if (receiptCell && receipt) {
+      try { receiptCell.setValue(JSON.stringify(receipt)); SpreadsheetApp.flush(); } catch (_) {}
+    }
+    return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Chưa xác minh kết quả khôi phục. Cần đối soát.'};
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function apiPlannerJob_(action, payload) {
   const id = String(payload.id || '');
   const lease = String(payload.lease || '');
@@ -563,6 +726,9 @@ function apiPlannerJob_(action, payload) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) return { ok: false, error: 'PLANNER_QUEUE_BUSY' };
   try {
+    if (action === 'begin_planner_job' && !plannerQueueEnabled_()) {
+      return { ok: false, error: 'PLANNER_QUEUE_DISABLED' };
+    }
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(WEBAPP_CONFIG.SHEET_VBQPPL);
     const headers = getHeaderInfo_(sheet).headers;
     const index = headers.indexOf(PLANNER_JOB_COLUMN_);
@@ -659,9 +825,14 @@ function apiUpdateRecord_(payload, targetSheetName) {
 
     const headerInfo = getHeaderInfo_(sheet);
     const headers = headerInfo.headers;
+    const restoreIndex = headers.indexOf(PLANNER_RESTORE_COLUMN_);
+    if (sheetName === WEBAPP_CONFIG.SHEET_NHAP && restoreIndex >= 0 &&
+        restoreNeedsReview_(sheet.getRange(rowNum, restoreIndex + 1).getValue())) {
+      return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Cần đối soát lần khôi phục trước.'};
+    }
     
     const updates = payload.updates || {};
-    if (Object.prototype.hasOwnProperty.call(updates, PLANNER_JOB_COLUMN_)) {
+    if ([PLANNER_JOB_COLUMN_, PLANNER_RESTORE_COLUMN_].some(key => Object.prototype.hasOwnProperty.call(updates, key))) {
       return { ok: false, message: 'Không được ghi trực tiếp trạng thái hàng đợi Planner.' };
     }
     if (sheetName === WEBAPP_CONFIG.SHEET_VBQPPL && payload.planner_job) {
@@ -814,6 +985,9 @@ function processPayload_(payload, luocDoData, options) {
     const approvalCol = headerInfo.map[COL_TRANG_THAI_DUYET];
     if (!approvalCol) throw new Error('Sheet VBQPPL_Nhap thiếu cột Trạng thái duyệt.');
     const oldRow = targetRow ? sheetNhap.getRange(targetRow, 1, 1, headerInfo.headers.length).getValues()[0] : [];
+    if (restoreNeedsReview_(oldRow[headerInfo.map[PLANNER_RESTORE_COLUMN_] - 1])) {
+      return {write_result: skippedImportWriteResult_(soHieu, 'RESTORE_NEEDS_REVIEW', 'Cần đối soát lần khôi phục trước.')};
+    }
     const status = String(oldRow[approvalCol - 1] || '').trim();
     if (status && !isPendingIntakeStatus_(status)) {
       const writeResult = skippedImportWriteResult_(soHieu, 'INTAKE_STATUS_PROTECTED', 'Trạng thái của dòng hiện tại không cho phép import tự động cập nhật.');
@@ -829,6 +1003,8 @@ function processPayload_(payload, luocDoData, options) {
     const existingBasis = options?.update_only_blank_fields === true ? oldRow[basisCol - 1] : '';
     const finalPayload = applyMatchResultToPayload_(payload, matchResult, options || {}, existingBasis);
     documentIdHeaders_(finalPayload).forEach(h => delete finalPayload[h]);
+    delete finalPayload[PLANNER_RESTORE_COLUMN_];
+    delete finalPayload[PLANNER_JOB_COLUMN_];
     finalPayload[WEBAPP_CONFIG.COL_ID] = id.value;
     const writeResult = upsertToNhapSheet_(sheetNhap, finalPayload, headerInfo, targetRow, oldRow, options || {});
     // Dropdown quan hệ có thể tham chiếu cột Số hiệu. Đưa dòng mới vào nguồn trước khi xác thực.
@@ -1254,11 +1430,33 @@ function apiGetAllRecords_() {
 
   const headers = getHeaderInfo_(sheetVB).headers;
   const values = sheetVB.getRange(2, 1, lastRow - 1, headers.length).getValues();
+  const uncertainRestores = new Set();
+  const intake = ss.getSheetByName(WEBAPP_CONFIG.SHEET_NHAP);
+  if (intake && intake.getLastRow() >= 2) {
+    const intakeHeaders = getHeaderInfo_(intake).headers;
+    const restoreIndex = intakeHeaders.indexOf(PLANNER_RESTORE_COLUMN_);
+    if (restoreIndex >= 0) {
+      const intakeValues = intake.getRange(2, 1, intake.getLastRow() - 1, intakeHeaders.length).getValues();
+      for (const row of intakeValues) {
+        if (restoreNeedsReview_(row[restoreIndex])) {
+          const record = Object.fromEntries(intakeHeaders.map((name, i) => [name, row[i]]));
+          uncertainRestores.add(plannerDocumentKey_(record));
+        }
+      }
+    }
+  }
   
   const allData = [];
   for (let i = 0; i < values.length; i++) {
     const rowObj = { _rowNumber: i + 2 }; 
-    headers.forEach((h, colIdx) => { if (h !== PLANNER_JOB_COLUMN_) rowObj[h] = values[i][colIdx]; });
+    headers.forEach((h, colIdx) => {
+      if (h !== PLANNER_JOB_COLUMN_ && h !== PLANNER_RESTORE_COLUMN_) rowObj[h] = values[i][colIdx];
+    });
+    const raw = values[i][headers.indexOf(PLANNER_JOB_COLUMN_)];
+    const job = verifiedPlannerJob_(raw, rowObj);
+    const key = plannerDocumentKey_(rowObj);
+    rowObj.planner_queue_state = plannerDisplayState_(rowObj, job, raw, key && uncertainRestores.has(key));
+    rowObj.planner_restore_version = plannerRestoreVersion_(rowObj, job);
     allData.push(rowObj);
   }
   return allData;
@@ -1342,6 +1540,13 @@ function apiGetTransferredRecords_() {
  
   const tz = Session.getScriptTimeZone();
   const result = [];
+  const master = new Map();
+  if (ss.getSheetByName(WEBAPP_CONFIG.SHEET_VBQPPL)) {
+    for (const record of apiGetAllRecords_()) {
+      const key = plannerDocumentKey_(record);
+      if (key) master.set(key, master.has(key) ? null : record);
+    }
+  }
  
   for (let i = 0; i < values.length; i++) {
     const statusXuLy = String(values[i][idxTrangThaiXuLy] || '').trim();
@@ -1349,12 +1554,26 @@ function apiGetTransferredRecords_() {
  
     const rowObj = { _rowNumber: i + 2 };
     headers.forEach((h, colIdx) => {
+      if (h === PLANNER_RESTORE_COLUMN_ || h === PLANNER_JOB_COLUMN_) return;
       let val = values[i][colIdx];
       if (val instanceof Date) {
         val = Utilities.formatDate(val, tz, 'dd/MM/yyyy');
       }
       rowObj[h] = val;
     });
+    const key = plannerDocumentKey_(rowObj);
+    const canonical = master.get(key);
+    const receipt = values[i][headers.indexOf(PLANNER_RESTORE_COLUMN_)];
+    rowObj.planner_queue_state = restoreNeedsReview_(receipt) || (key && master.has(key) && !canonical)
+      ? 'review' : (canonical ? canonical.planner_queue_state : '');
+    rowObj._vbqpplMatch = Boolean(canonical);
+    if (canonical) {
+      rowObj.planner_restore_version = canonical.planner_restore_version;
+      for (const field of ['Planner Task ID', 'Planner Plan ID', 'Planner Task URL', 'Planner Sync Status',
+                           'Planner Last Sync', 'Current PIC', 'Current Checkpoint', 'Next Response Due']) {
+        rowObj[field] = canonical[field] || '';
+      }
+    }
     result.push(rowObj);
   }
  
@@ -1381,7 +1600,9 @@ function apiGetIrrelevantRecords_() {
     // Chỉ lấy những dòng bị đánh dấu Không liên quan
     if (statusDuyet === 'Không liên quan') {
       const rowObj = { _rowNumber: i + 2 }; 
-      headers.forEach((h, colIdx) => { rowObj[h] = values[i][colIdx]; });
+      headers.forEach((h, colIdx) => {
+        if (h !== PLANNER_RESTORE_COLUMN_ && h !== PLANNER_JOB_COLUMN_) rowObj[h] = values[i][colIdx];
+      });
       irrelevantData.push(rowObj);
     }
   }

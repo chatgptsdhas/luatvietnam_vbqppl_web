@@ -24,6 +24,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_DIR))
@@ -374,6 +375,7 @@ class TestLiveHttpServer(unittest.TestCase):
                 return {"ok": True, "created_tasks": 0, "failed_records": 0}
 
         pss.sync_module = FakeSyncModule()
+        cls.enterClassContext(patch.object(pss, "require_legacy_create_allowed"))
 
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), pss.PlannerSyncHandler)
         cls.port = cls.server.server_address[1]

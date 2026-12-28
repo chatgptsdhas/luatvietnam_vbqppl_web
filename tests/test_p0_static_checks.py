@@ -195,14 +195,15 @@ class TestDashboardFrontendStaticChecks(unittest.TestCase):
         write_action_count = self.src.count("withAdminSession(")
         self.assertGreaterEqual(write_action_count, 8, "Phải có ít nhất 8 chỗ đính kèm admin_session cho action ghi dữ liệu")
 
-    def test_transfer_uses_backend_and_legacy_delete_keeps_signed_local_envelope(self):
+    def test_transfer_and_restore_use_only_backend(self):
         self.assertIn('const WEBAPP_URL = "/api/webapp"', self.src)
         self.assertNotIn("fetchPlannerSyncEnvelope_('/sync-webapp-to-planner'", self.src)
         self.assertIn("action: 'transfer_record'", self.src)
         self.assertIn("planner_queue_status === 'queued'", self.src)
-        self.assertIn("fetchPlannerSyncEnvelope_('/delete-planner-task'", self.src)
-        self.assertIn("X-P0-Signature", self.src)
-        self.assertIn("127.0.0.1:8765", self.src)
+        self.assertIn("action: 'restore_transferred_record'", self.src)
+        self.assertIn("restore_request_id", self.src)
+        self.assertNotIn("X-P0-Signature", self.src)
+        self.assertNotIn("127.0.0.1:8765", self.src)
         self.assertNotIn("transferAndCreatePlannerTask(", self.src)
         self.assertNotIn("/api/transfer-and-create-planner", self.src)
         self.assertNotIn("/api/delete-planner-task", self.src)
@@ -222,9 +223,7 @@ class TestDashboardFrontendStaticChecks(unittest.TestCase):
         self.assertIn("return !isDeletedPlannerTaskStatus(row?.['Planner Sync Status']);", self.src)
         self.assertIn("const plannerTaskUrl = plannerTaskDeleted\n            ? ''", self.src)
         self.assertIn("Task Planner đã bị xóa", self.src)
-        self.assertIn("const plannerOptionHtml = plannerTaskId && !plannerTaskDeleted", self.src)
-        self.assertIn("deletePlannerTask: !plannerTaskDeleted && shouldDeletePlannerTask", self.src)
-        self.assertIn("if (deletePlannerTask && !plannerTaskDeleted)", self.src)
+        self.assertNotIn("deletePlannerTaskForRestore", self.src)
 
     def test_transfer_modal_resets_save_button_and_department_state_from_record(self):
         open_modal = self.src.split("function openModal(rowNum, isTransfer = false) {", 1)[1].split(

@@ -724,6 +724,93 @@ check('only authenticated new transfers enter the signed Planner outbox', () => 
   assert.strictEqual(JSON.parse(master.data[2][index]).state, 'review');
 });
 
+function restoreFixture() {
+  resetSheets(); setupScriptProperties();
+  scriptProps.PLANNER_QUEUE_ENABLED = 'true';
+  const master = ss.getSheetByName('VBQPPL');
+  master.data[0].push('Planner Task ID', 'Planner Sync Status');
+  const {adminSession} = callDoPost({token: PUBLIC_TOKEN, action: 'verify_admin', payload: {password: 'P0AdminPass!'}});
+  const admin = (action, payload) => callDoPost({token: PUBLIC_TOKEN, admin_session: adminSession, action, payload});
+  const service = (action, payload) => callDoPost({token: PUBLIC_TOKEN, service_token: SERVICE_TOKEN, action, payload});
+  const display = () => callDoPost({token: PUBLIC_TOKEN, action: 'get_transferred_records'}).data[0];
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).planner_queue_status, 'queued');
+  function restorePayload() {
+    const row = display();
+    return {source_row_number: 2, so_hieu: row['Số hiệu'], id_van_ban: row['ID Văn bản'],
+      planner_task_id: row['Planner Task ID'] || '', restore_version: row.planner_restore_version,
+      restore_request_id: crypto.randomUUID()};
+  }
+  const claim = () => JSON.parse(service('claim_planner_job', {lease: crypto.randomUUID()}).envelope.body);
+  return {admin, service, master, restorePayload, claim, display};
+}
+
+check('restore keeps the Planner task and invalidates a prior worker lease in the same ScriptLock', () => {
+  const {admin, service, master, restorePayload, claim, display} = restoreFixture();
+  const job = claim();
+  const request = restorePayload();
+  assert.strictEqual(display().planner_queue_state, 'pending');
+  const publicResult = callDoPost({token: PUBLIC_TOKEN, action: 'restore_transferred_record', payload: request});
+  assert.strictEqual(publicResult.error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(admin('restore_transferred_record', request).ok, true);
+  assert.strictEqual(master.getLastRow(), 2);
+  assert.strictEqual(service('begin_planner_job', job).ok, false);
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).ok, true);
+  assert.strictEqual(admin('restore_transferred_record', request).ok, true);
+  assert.strictEqual(master.getLastRow(), 3);
+  assert.strictEqual(display().planner_queue_state, 'pending');
+});
+
+check('restore is blocked while processing and review remains visible despite Task ID', () => {
+  const {admin, service, restorePayload, claim, display, master} = restoreFixture();
+  const job = claim();
+  assert.strictEqual(service('begin_planner_job', job).ok, true);
+  assert.strictEqual(admin('restore_transferred_record', restorePayload()).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(service('update_vbqppl_record', {row_number: 3, planner_job: {id: job.id, lease: job.lease},
+    updates: {'Planner Task ID': 'fixture-task', 'Planner Sync Status': 'Đã tạo task Planner'}}).ok, true);
+  assert.strictEqual(service('finish_planner_job', {id: job.id, lease: job.lease, task_id: 'fixture-task',
+    state: 'review', reason: 'PLANNER_OUTCOME_UNCONFIRMED'}).ok, true);
+  const record = display();
+  assert.strictEqual(record.planner_queue_state, 'review');
+  assert.strictEqual(record['Planner Task ID'], 'fixture-task');
+  assert.ok(!Object.keys(record).some(key => key.startsWith('_Planner ')));
+  assert.strictEqual(admin('restore_transferred_record', restorePayload()).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(admin('restore_transferred_record', {...restorePayload(), delete_planner_task: true}).error, 'PLANNER_DELETE_SUSPENDED');
+  assert.strictEqual(admin('request_planner_sync_envelope', {path: '/delete-planner-task'}).error, 'INVALID_REQUEST');
+  assert.strictEqual(master.getLastRow(), 3);
+});
+
+check('ambiguous restore persists review after master deletion and blocks retransferring', () => {
+  const {admin, master, restorePayload, display} = restoreFixture();
+  const remove = master.deleteRow.bind(master);
+  master.deleteRow = row => { remove(row); throw Error('Fixture lost acknowledgment'); };
+  const request = restorePayload();
+  assert.strictEqual(admin('restore_transferred_record', request).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(master.getLastRow(), 2);
+  assert.strictEqual(display().planner_queue_state, 'review');
+  assert.strictEqual(admin('restore_transferred_record', request).error, 'RESTORE_NEEDS_REVIEW');
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).reason, 'restore_needs_review');
+});
+
+check('backend mode must be enabled again at begin and completed task can be kept at restore', () => {
+  const {admin, service, master, restorePayload, claim, display} = restoreFixture();
+  const job = claim();
+  scriptProps.PLANNER_QUEUE_ENABLED = 'false';
+  assert.strictEqual(service('get_planner_queue_mode', {}).queue_enabled, false);
+  assert.strictEqual(service('get_planner_queue_mode', {}).legacy_create_allowed, false);
+  assert.strictEqual(admin('request_planner_sync_envelope', {path: '/sync-webapp-to-planner'}).error, 'INVALID_REQUEST');
+  assert.strictEqual(service('begin_planner_job', job).error, 'PLANNER_QUEUE_DISABLED');
+  scriptProps.PLANNER_QUEUE_ENABLED = 'true';
+  assert.strictEqual(service('begin_planner_job', job).ok, true);
+  assert.strictEqual(service('update_vbqppl_record', {row_number: 3, planner_job: {id: job.id, lease: job.lease},
+    updates: {'Planner Task ID': 'fixture-task', 'Planner Sync Status': 'Đã tạo task Planner'}}).ok, true);
+  assert.strictEqual(service('finish_planner_job', {id: job.id, lease: job.lease, task_id: 'fixture-task',
+    state: 'done', reason: 'WRITEBACK_CONFIRMED'}).ok, true);
+  assert.strictEqual(display().planner_queue_state, 'created');
+  assert.strictEqual(admin('restore_transferred_record', restorePayload()).ok, true);
+  assert.strictEqual(master.getLastRow(), 2);
+  assert.strictEqual(admin('transfer_record', {row_number: 2}).reason, 'restore_retained_planner_task');
+});
+
 console.log('\n----------------------------------------');
 console.log(`TOTAL: ${pass + fail}, PASS: ${pass}, FAIL: ${fail}`);
 process.exit(fail > 0 ? 1 : 0);
