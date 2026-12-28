@@ -119,6 +119,9 @@ const ACTION_SECURITY_GROUP_ = {
   import_vbqppl_nhap: 'B',
   update_vbqppl_record: 'B',
   claim_planner_job: 'B',
+  claim_planner_restore: 'B',
+  begin_planner_restore_delete: 'B',
+  finish_planner_restore: 'B',
   begin_planner_job: 'B',
   finish_planner_job: 'B',
   get_planner_queue_mode: 'B',
@@ -164,7 +167,8 @@ function doPost(e) {
 
   try {
     const request = parseRequest_(e);
-    const isPlannerQueueAction = ['get_planner_queue_mode', 'claim_planner_job', 'begin_planner_job', 'finish_planner_job'].includes(request.action);
+    const isPlannerQueueAction = ['get_planner_queue_mode', 'claim_planner_job', 'begin_planner_job', 'finish_planner_job',
+      'claim_planner_restore', 'begin_planner_restore_delete', 'finish_planner_restore'].includes(request.action);
     const isQueuedWriteback = request.action === 'update_vbqppl_record' && (request.payload || {}).planner_job;
     if (request.action !== 'import_vbqppl_nhap' && !isPlannerQueueAction && !isQueuedWriteback) {
       appendDebugLog_('REQUEST_RECEIVED', {
@@ -235,6 +239,10 @@ function doPost(e) {
         appendDebugLog_('SUCCESS', { action: 'update_vbqppl_record', result: updateResult });
         return jsonResponse_(updateResult);
       }
+      case 'claim_planner_restore':
+      case 'begin_planner_restore_delete':
+      case 'finish_planner_restore':
+        return jsonResponse_(apiPlannerRestoreJob_(request.action, request.payload || {}));
       case 'claim_planner_job':
       case 'begin_planner_job':
       case 'finish_planner_job':
@@ -303,7 +311,7 @@ function doPost(e) {
         const payload = request.payload || {};
         const path = String(payload.path || '');
         if (path === '/delete-planner-task') {
-          throw new SecurityAuthError_('INVALID_REQUEST', 'Tạm khóa xóa task Planner khi khôi phục.');
+          throw new SecurityAuthError_('INVALID_REQUEST', 'Gửi yêu cầu xóa task qua chức năng khôi phục văn bản.');
         }
         if (path === '/sync-webapp-to-planner' && !plannerLegacyCreateAllowed_()) {
           throw new SecurityAuthError_('INVALID_REQUEST', 'Đồng bộ Planner được tiếp nhận khi chuyển văn bản.');
@@ -458,7 +466,7 @@ function apiTransferRecord_(payload) {
       return { ok: false, reason: 'restore_needs_review', message: 'Cần đối soát lần khôi phục trước khi chuyển lại.' };
     }
     const restoreReceipt = rowObj[PLANNER_RESTORE_COLUMN_] ? JSON.parse(rowObj[PLANNER_RESTORE_COLUMN_]) : null;
-    if (restoreReceipt && restoreReceipt.taskId) {
+    if (restoreReceipt && restoreReceipt.operation !== 'delete' && restoreReceipt.taskId) {
       return { ok: false, reason: 'restore_retained_planner_task',
         message: 'Văn bản còn task Planner được giữ khi khôi phục. Cần đối soát trước khi chuyển lại.' };
     }
@@ -532,6 +540,7 @@ function apiTransferRecord_(payload) {
 const PLANNER_JOB_COLUMN_ = '_Planner Outbox';
 const PLANNER_RESTORE_COLUMN_ = '_Planner Restore';
 const PLANNER_JOB_PATH_ = '/planner-queue-job';
+const PLANNER_RESTORE_PATH_ = '/planner-restore-delete-job';
 
 function plannerQueueEnabled_() {
   const value = getOptionalScriptProperty_('PLANNER_QUEUE_ENABLED', 'false').trim().toLowerCase();
@@ -544,8 +553,14 @@ function plannerLegacyCreateAllowed_() {
   if (!lock.tryLock(10000)) return false;
   try {
     if (plannerQueueEnabled_()) return false;
-    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(WEBAPP_CONFIG.SHEET_VBQPPL);
-    if (!sheet) return false;
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const sheet = ss.getSheetByName(WEBAPP_CONFIG.SHEET_VBQPPL);
+    const intake = ss.getSheetByName(WEBAPP_CONFIG.SHEET_NHAP);
+    if (!sheet || !intake) return false;
+    const restoreIndex = getHeaderInfo_(intake).headers.indexOf(PLANNER_RESTORE_COLUMN_);
+    if (restoreIndex >= 0 && intake.getLastRow() >= 2 &&
+        intake.getRange(2, restoreIndex + 1, intake.getLastRow() - 1, 1).getValues()
+          .some(([raw]) => restoreNeedsReview_(raw))) return false;
     const index = getHeaderInfo_(sheet).headers.indexOf(PLANNER_JOB_COLUMN_);
     if (index < 0 || sheet.getLastRow() < 2) return true;
     return sheet.getRange(2, index + 1, sheet.getLastRow() - 1, 1).getValues().every(([raw]) => {
@@ -605,22 +620,59 @@ function plannerRestoreVersion_(record, job) {
 }
 
 function restoreNeedsReview_(raw) {
-  if (!raw) return false;
-  try { return JSON.parse(raw).state !== 'restored'; } catch (_) { return true; }
+  return ['queued', 'processing', 'review'].includes(plannerRestoreStatus_(raw));
+}
+
+function parsePlannerRestore_(raw) {
+  try { return JSON.parse(raw) || null; } catch (_) { return null; }
+}
+
+function plannerRestoreProof_(job) {
+  return hmacSha256Hex_(JSON.stringify(['planner-restore-delete-v1', job.id, job.documentId, job.number,
+    job.version, job.taskId, job.state, job.lease, job.until, job.readyAt, job.attempted]),
+    getRequiredScriptProperty_('PLANNER_SYNC_SHARED_SECRET'));
+}
+
+function verifiedPlannerRestore_(raw) {
+  const job = parsePlannerRestore_(raw);
+  return job && job.operation === 'delete' && constantTimeEquals_(String(job.proof || ''), plannerRestoreProof_(job))
+    ? job : null;
+}
+
+function plannerRestoreStatus_(raw) {
+  if (!raw) return '';
+  const receipt = parsePlannerRestore_(raw);
+  if (!receipt) return 'review';
+  if (receipt.operation === 'delete' && !verifiedPlannerRestore_(raw)) return 'review';
+  if (receipt.state === 'restored') return 'restored';
+  if (receipt.state === 'delete_pending' || receipt.state === 'delete_leased') return receipt.attempted ? 'processing' : 'queued';
+  if (['delete_inflight', 'delete_confirmed'].includes(receipt.state)) return 'processing';
+  return 'review';
+}
+
+function plannerRestoreResponse_(status) {
+  const messages = {
+    queued: 'Đã tiếp nhận yêu cầu xóa task Planner và khôi phục văn bản.',
+    processing: 'Đang xác minh kết quả xóa task Planner và khôi phục văn bản.',
+    restored: 'Đã xóa task Planner và khôi phục văn bản.',
+    review: 'Chưa xác minh được kết quả khôi phục. Cần đối soát.'
+  };
+  return {ok: status !== 'review', restore_status: status, message: messages[status]};
 }
 
 function plannerDisplayState_(record, job, raw, restoreReview) {
   const task = String(record['Planner Task ID'] || '').trim();
   const status = String(record['Planner Sync Status'] || '').trim();
+  const linked = ['Đã tạo task Planner', 'Đang chờ PIC xử lý', 'Đã hoàn thành checkpoint', 'Đã hoàn thành task'].includes(status);
   if (restoreReview || (raw && !job)) return 'review';
   if (job) {
     if (job.state === 'review' || job.state === 'cancelled' ||
         (job.state === 'processing' && (task || job.until <= Date.now()))) return 'review';
-    if (job.state === 'done' && (!task || task !== job.taskId || status !== 'Đã tạo task Planner')) return 'review';
+    if (job.state === 'done' && (!task || task !== job.taskId || !linked)) return 'review';
     if (['pending', 'leased', 'processing'].includes(job.state)) return task ? 'review' : 'pending';
   }
   if (!task || status === 'Đã xóa task Planner') return '';
-  return status === 'Đã tạo task Planner' ? 'created' : 'review';
+  return linked ? 'created' : 'review';
 }
 
 function verifiedPlannerJob_(raw, record) {
@@ -631,13 +683,15 @@ function verifiedPlannerJob_(raw, record) {
 }
 
 function apiRestoreTransferredRecord_(payload) {
-  if (payload.delete_planner_task || payload.planner_delete_result) {
-    return {ok: false, error: 'PLANNER_DELETE_SUSPENDED', message: 'Tạm khóa xóa task Planner khi khôi phục.'};
+  if ('planner_delete_result' in payload ||
+      ('delete_planner_task' in payload && typeof payload.delete_planner_task !== 'boolean')) {
+    return {ok: false, error: 'RESTORE_INVALID_REQUEST', message: 'Lựa chọn khôi phục không hợp lệ.'};
   }
+  const deleteTask = payload.delete_planner_task === true;
   const row = Number(payload.source_row_number);
   const requestId = String(payload.restore_request_id || '');
   const key = JSON.stringify([String(payload.id_van_ban || '').trim(), String(payload.so_hieu || '').trim()]);
-  if (!Number.isInteger(row) || row < 2 || !/^[a-f0-9-]{36}$/i.test(requestId) ||
+  if (!Number.isInteger(row) || row < 2 || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId) ||
       !/^[a-f0-9]{64}$/.test(String(payload.restore_version || ''))) {
     return {ok: false, error: 'RESTORE_INVALID_IDENTITY', message: 'Không xác minh được định danh văn bản.'};
   }
@@ -657,11 +711,17 @@ function apiRestoreTransferredRecord_(payload) {
       return {ok: false, error: 'RESTORE_SOURCE_CHANGED', message: 'Dòng nguồn đã thay đổi.'};
     }
     const previous = source[PLANNER_RESTORE_COLUMN_];
+    const prior = parsePlannerRestore_(previous);
+    if (prior && prior.id === requestId && prior.version === payload.restore_version &&
+        (prior.operation === 'delete') === deleteTask && deleteTask) {
+      return plannerRestoreResponse_(plannerRestoreStatus_(previous));
+    }
     if (restoreNeedsReview_(previous)) {
       return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Cần đối soát lần khôi phục trước.'};
     }
     if (previous && JSON.parse(previous).id === requestId && JSON.parse(previous).version === payload.restore_version) {
-      return {ok: true, message: 'Đã khôi phục văn bản và giữ nguyên task Planner nếu có.'};
+      if (prior.operation === 'delete' || deleteTask) return {ok: false, error: 'RESTORE_REQUEST_CONFLICT'};
+      return {ok: true, restore_status: 'restored', message: 'Đã khôi phục văn bản và giữ nguyên task Planner nếu có.'};
     }
     const headers = getHeaderInfo_(master).headers;
     const records = master.getLastRow() < 2 ? [] : master.getRange(2, 1, master.getLastRow() - 1, headers.length).getValues();
@@ -682,6 +742,10 @@ function apiRestoreTransferredRecord_(payload) {
     if ((job && job.state === 'processing') || plannerDisplayState_(target.data, job, raw, false) === 'review') {
       return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Planner đang xử lý hoặc cần đối soát.'};
     }
+    if (deleteTask && (!/^[A-Za-z0-9_-]{1,256}$/.test(task) ||
+        plannerDisplayState_(target.data, job, raw, false) !== 'created')) {
+      return {ok: false, error: 'RESTORE_TASK_UNVERIFIED', message: 'Chưa xác minh được task Planner cần xóa.'};
+    }
 
     let receiptColumn = sourceHeaders.indexOf(PLANNER_RESTORE_COLUMN_) + 1;
     if (!receiptColumn) {
@@ -690,6 +754,16 @@ function apiRestoreTransferredRecord_(payload) {
       intake.getRange(1, receiptColumn).setValue(PLANNER_RESTORE_COLUMN_);
     }
     receiptCell = intake.getRange(row, receiptColumn);
+    if (deleteTask) {
+      const [documentId, number] = JSON.parse(key);
+      const deleteJob = {operation: 'delete', id: requestId, version: payload.restore_version,
+        documentId, number, taskId: task, state: 'delete_pending', lease: '', until: 0, readyAt: 0, attempted: false};
+      if (plannerRestoreTarget_(master, deleteJob).row !== target.row) {
+        return {ok: false, error: 'RESTORE_TARGET_UNVERIFIED', message: 'Không xác định được liên kết duy nhất với task Planner.'};
+      }
+      writePlannerRestore_(receiptCell, deleteJob);
+      return plannerRestoreResponse_('queued');
+    }
     receipt = {id: requestId, version: payload.restore_version, state: 'review',
       taskId: target.data['Planner Sync Status'] === 'Đã xóa task Planner' ? '' : task};
     if (job && ['pending', 'leased'].includes(job.state)) {
@@ -704,12 +778,133 @@ function apiRestoreTransferredRecord_(payload) {
     SpreadsheetApp.flush();
     receiptCell.setValue(JSON.stringify({...receipt, state: 'restored'}));
     SpreadsheetApp.flush();
-    return {ok: true, message: 'Đã khôi phục văn bản và giữ nguyên task Planner nếu có.'};
+    return {ok: true, restore_status: 'restored', message: 'Đã khôi phục văn bản và giữ nguyên task Planner nếu có.'};
   } catch (_) {
     if (receiptCell && receipt) {
       try { receiptCell.setValue(JSON.stringify(receipt)); SpreadsheetApp.flush(); } catch (_) {}
     }
     return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Chưa xác minh kết quả khôi phục. Cần đối soát.'};
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function writePlannerRestore_(cell, job) {
+  job.proof = plannerRestoreProof_(job);
+  cell.setValue(JSON.stringify(job));
+  SpreadsheetApp.flush();
+}
+
+function plannerRestoreTarget_(master, job) {
+  const headers = getHeaderInfo_(master).headers;
+  const rows = master.getLastRow() < 2 ? [] : master.getRange(2, 1, master.getLastRow() - 1, headers.length).getValues();
+  const matches = rows.map((values, i) => ({row: i + 2,
+    record: Object.fromEntries(headers.map((header, index) => [header, values[index]]))}))
+    .filter(({record}) => documentIdsFromObject_(record).includes(job.documentId) ||
+      String(record['Số hiệu'] || '').trim() === job.number ||
+      String(record['Planner Task ID'] || '').trim() === job.taskId);
+  if (!matches.length) return {absent: true};
+  if (matches.length !== 1) return {};
+  const {row, record} = matches[0];
+  const raw = record[PLANNER_JOB_COLUMN_];
+  const createJob = verifiedPlannerJob_(raw, record);
+  if (plannerDocumentKey_(record) !== JSON.stringify([job.documentId, job.number]) ||
+      plannerRestoreVersion_(record, createJob) !== job.version ||
+      String(record['Planner Task ID'] || '').trim() !== job.taskId ||
+      plannerDisplayState_(record, createJob, raw, false) !== 'created') return {};
+  return {row};
+}
+
+function apiPlannerRestoreJob_(action, payload) {
+  const claim = action === 'claim_planner_restore';
+  const lease = String(payload.lease || '');
+  const id = String(payload.id || '');
+  const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+  if (!uuid.test(lease) || (!claim && !uuid.test(id))) return {ok: false, error: 'INVALID_RESTORE_JOB_REQUEST'};
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return {ok: false, error: 'PLANNER_QUEUE_BUSY'};
+  try {
+    const enabled = plannerQueueEnabled_();
+    if (claim && !enabled) return {ok: true, envelope: null};
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const intake = ss.getSheetByName(WEBAPP_CONFIG.SHEET_NHAP);
+    const master = ss.getSheetByName(WEBAPP_CONFIG.SHEET_VBQPPL);
+    const headers = getHeaderInfo_(intake).headers;
+    const index = headers.indexOf(PLANNER_RESTORE_COLUMN_);
+    const rows = index < 0 || intake.getLastRow() < 2 ? [] :
+      intake.getRange(2, 1, intake.getLastRow() - 1, headers.length).getValues();
+    const entries = rows.map((values, i) => ({
+      job: verifiedPlannerRestore_(values[index]),
+      row: i + 2,
+      source: Object.fromEntries(headers.map((header, col) => [header, values[col]]))
+    }));
+    const now = Date.now();
+    function write(entry, changes) {
+      Object.assign(entry.job, changes);
+      writePlannerRestore_(intake.getRange(entry.row, index + 1), entry.job);
+    }
+    function sourceMatches(entry) {
+      const key = JSON.stringify([entry.job.documentId, entry.job.number]);
+      return entry.source['Trạng thái xử lý'] === 'Đã chuyển' && plannerDocumentKey_(entry.source) === key &&
+        entries.filter(item => plannerDocumentKey_(item.source) === key || item.job?.id === entry.job.id).length === 1;
+    }
+    function finalize(entry) {
+      const target = plannerRestoreTarget_(master, entry.job);
+      if (!sourceMatches(entry) || (!target.row && !target.absent)) {
+        write(entry, {state: 'delete_review'});
+        return false;
+      }
+      if (target.row) {
+        master.deleteRow(target.row);
+        SpreadsheetApp.flush();
+      }
+      if (!plannerRestoreTarget_(master, entry.job).absent) return false;
+      write(entry, {state: 'restored'});
+      return true;
+    }
+    if (claim) {
+      const confirmed = entries.find(entry => entry.job?.state === 'delete_confirmed');
+      if (confirmed) finalize(confirmed);
+      const entry = entries.find(({job}) => job && (
+        (job.state === 'delete_pending' && job.readyAt <= now) ||
+        (['delete_leased', 'delete_inflight'].includes(job.state) && job.until <= now)));
+      if (!entry) return {ok: true, envelope: null};
+      if (!sourceMatches(entry) || !plannerRestoreTarget_(master, entry.job).row) {
+        write(entry, {state: 'delete_review'});
+        return {ok: true, envelope: null};
+      }
+      write(entry, {state: 'delete_leased', lease, until: now + 10 * 60 * 1000});
+      const job = entry.job;
+      return {ok: true, envelope: createPlannerSyncEnvelope_(PLANNER_RESTORE_PATH_, {
+        id: job.id, lease, document_id: job.documentId, so_hieu: job.number, task_id: job.taskId,
+        version: job.version, attempted: job.attempted
+      }, 300)};
+    }
+    const entry = entries.find(({job}) => job && job.id === id && job.lease === lease);
+    if (!entry || !sourceMatches(entry)) return {ok: false, error: 'RESTORE_JOB_LEASE_LOST'};
+    const job = entry.job;
+    if (action === 'begin_planner_restore_delete') {
+      if (!enabled || job.state !== 'delete_leased' || job.until <= now ||
+          !plannerRestoreTarget_(master, job).row) return {ok: false, error: 'RESTORE_JOB_NOT_CURRENT'};
+      write(entry, {state: 'delete_inflight', attempted: true, until: now + 10 * 60 * 1000});
+      return {ok: true};
+    }
+    const result = payload.result;
+    if (result === 'deleted' && job.state === 'restored') return {ok: true};
+    if (result === 'deleted' && job.state === 'delete_confirmed') return {ok: finalize(entry)};
+    if (!['delete_inflight', 'delete_leased'].includes(job.state) || job.until <= now) {
+      return {ok: false, error: 'RESTORE_JOB_LEASE_LOST'};
+    }
+    if (result === 'deleted' && job.attempted) {
+      // Persist the verified Graph result before attempting any Sheet writeback.
+      write(entry, {state: 'delete_confirmed'});
+      return {ok: finalize(entry)};
+    }
+    if (result === 'retry' || result === 'review') {
+      write(entry, {state: result === 'retry' ? 'delete_pending' : 'delete_review', readyAt: now + 60 * 1000});
+      return {ok: true};
+    }
+    return {ok: false, error: 'INVALID_RESTORE_JOB_RESULT'};
   } finally {
     lock.releaseLock();
   }
@@ -834,6 +1029,29 @@ function apiUpdateRecord_(payload, targetSheetName) {
     const updates = payload.updates || {};
     if ([PLANNER_JOB_COLUMN_, PLANNER_RESTORE_COLUMN_].some(key => Object.prototype.hasOwnProperty.call(updates, key))) {
       return { ok: false, message: 'Không được ghi trực tiếp trạng thái hàng đợi Planner.' };
+    }
+    if (sheetName === WEBAPP_CONFIG.SHEET_VBQPPL && !payload.planner_job) {
+      const values = sheet.getRange(rowNum, 1, 1, headers.length).getValues()[0];
+      const record = Object.fromEntries(headers.map((label, i) => [label, values[i]]));
+      if (payload.planner_record) {
+        const binding = payload.planner_record;
+        const raw = record[PLANNER_JOB_COLUMN_];
+        if (!binding.so_hieu || binding.so_hieu !== String(record['Số hiệu'] || '').trim() ||
+            binding.task_id !== String(record['Planner Task ID'] || '').trim() ||
+            (binding.version && binding.version !== plannerRestoreVersion_(record, verifiedPlannerJob_(raw, record)))) {
+          return {ok: false, error: 'PLANNER_RECORD_CHANGED', message: 'Thông tin Planner đã thay đổi.'};
+        }
+      }
+      const intake = ss.getSheetByName(WEBAPP_CONFIG.SHEET_NHAP);
+      const sourceHeaders = getHeaderInfo_(intake).headers;
+      const receiptIndex = sourceHeaders.indexOf(PLANNER_RESTORE_COLUMN_);
+      if (receiptIndex >= 0 && intake.getLastRow() >= 2) {
+        const key = plannerDocumentKey_(record);
+        const blocked = key && intake.getRange(2, 1, intake.getLastRow() - 1, sourceHeaders.length).getValues()
+          .some(row => restoreNeedsReview_(row[receiptIndex]) &&
+            plannerDocumentKey_(Object.fromEntries(sourceHeaders.map((header, i) => [header, row[i]]))) === key);
+        if (blocked) return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Văn bản đang được khôi phục hoặc cần đối soát.'};
+      }
     }
     if (sheetName === WEBAPP_CONFIG.SHEET_VBQPPL && payload.planner_job) {
       const current = plannerJobAtRow_(sheet, headers, rowNum);
@@ -1430,7 +1648,7 @@ function apiGetAllRecords_() {
 
   const headers = getHeaderInfo_(sheetVB).headers;
   const values = sheetVB.getRange(2, 1, lastRow - 1, headers.length).getValues();
-  const uncertainRestores = new Set();
+  const restoreStatuses = new Map();
   const intake = ss.getSheetByName(WEBAPP_CONFIG.SHEET_NHAP);
   if (intake && intake.getLastRow() >= 2) {
     const intakeHeaders = getHeaderInfo_(intake).headers;
@@ -1438,9 +1656,11 @@ function apiGetAllRecords_() {
     if (restoreIndex >= 0) {
       const intakeValues = intake.getRange(2, 1, intake.getLastRow() - 1, intakeHeaders.length).getValues();
       for (const row of intakeValues) {
-        if (restoreNeedsReview_(row[restoreIndex])) {
+        const status = plannerRestoreStatus_(row[restoreIndex]);
+        if (status && status !== 'restored') {
           const record = Object.fromEntries(intakeHeaders.map((name, i) => [name, row[i]]));
-          uncertainRestores.add(plannerDocumentKey_(record));
+          const key = plannerDocumentKey_(record);
+          restoreStatuses.set(key, restoreStatuses.has(key) ? 'review' : status);
         }
       }
     }
@@ -1455,7 +1675,8 @@ function apiGetAllRecords_() {
     const raw = values[i][headers.indexOf(PLANNER_JOB_COLUMN_)];
     const job = verifiedPlannerJob_(raw, rowObj);
     const key = plannerDocumentKey_(rowObj);
-    rowObj.planner_queue_state = plannerDisplayState_(rowObj, job, raw, key && uncertainRestores.has(key));
+    rowObj.planner_restore_status = restoreStatuses.get(key) || '';
+    rowObj.planner_queue_state = plannerDisplayState_(rowObj, job, raw, rowObj.planner_restore_status === 'review');
     rowObj.planner_restore_version = plannerRestoreVersion_(rowObj, job);
     allData.push(rowObj);
   }
@@ -1564,7 +1785,9 @@ function apiGetTransferredRecords_() {
     const key = plannerDocumentKey_(rowObj);
     const canonical = master.get(key);
     const receipt = values[i][headers.indexOf(PLANNER_RESTORE_COLUMN_)];
-    rowObj.planner_queue_state = restoreNeedsReview_(receipt) || (key && master.has(key) && !canonical)
+    rowObj.planner_restore_status = plannerRestoreStatus_(receipt);
+    if (rowObj.planner_restore_status === 'restored' && canonical) rowObj.planner_restore_status = '';
+    rowObj.planner_queue_state = rowObj.planner_restore_status === 'review' || (key && master.has(key) && !canonical)
       ? 'review' : (canonical ? canonical.planner_queue_state : '');
     rowObj._vbqpplMatch = Boolean(canonical);
     if (canonical) {

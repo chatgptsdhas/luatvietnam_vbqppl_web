@@ -16,15 +16,19 @@ Khi bật hàng đợi, Apps Script ngừng ký envelope tạo trực tiếp; se
 
 Apps Script xác thực quản trị và so sánh đầu mục, số hiệu, ID văn bản, phiên bản dòng và Task ID trước khi khôi phục. Cùng khóa với worker, backend hủy job `pending` hoặc `leased` trước khi xóa dòng VBQPPL. Nếu job đã `processing` hoặc `review`, thao tác bị chặn. Biên nhận riêng trên dòng VBQPPL_Nhap giữ trạng thái cần đối soát nếu không xác nhận được việc xóa dòng; trường hợp này cũng chặn chuyển lại.
 
-Ứng viên hỗ trợ khôi phục và giữ task Planner. Biên nhận giữ Task ID để chặn chuyển lại khi liên kết đó còn cần đối soát. Tạm khóa tùy chọn xóa task trong Dashboard, Apps Script và endpoint Python, kể cả với envelope cũ có chữ ký. Việc xóa Planner cần một quy trình riêng có biên nhận trước thao tác Graph và đối soát khi mất phản hồi.
+- **Giữ task Planner** là lựa chọn mặc định và là cách khôi phục theo lô. Biên nhận giữ Task ID để chặn chuyển lại khi liên kết đó còn cần đối soát.
+- **Xóa task Planner** dùng khi khôi phục một văn bản có task đã xác minh. Apps Script lưu yêu cầu có chữ ký trong `_Planner Restore` trên dòng VBQPPL_Nhap. Worker dùng chung nhận yêu cầu qua action dịch vụ. Dashboard nhận trạng thái chờ xử lý, đang xác minh, đã khôi phục hoặc cần đối soát từ backend. Các endpoint xóa trực tiếp tiếp tục từ chối envelope cũ.
+- Worker xác minh đúng tài liệu, Task ID, tiêu đề và plan. Backend ghi nhận bắt đầu xử lý trước khi worker gửi DELETE với `If-Match`. HTTP 204 xác nhận xóa. Nếu mất phản hồi, lần xử lý kế tiếp đọc lại chính task trước khi cân nhắc gửi DELETE. Nếu GET task trả 404 sau một lần DELETE đã được cho phép, worker đọc tới trang cuối của đúng plan để xác minh Task ID không còn. Một phản hồi 404 trước khi bắt đầu DELETE cần đối soát. [Microsoft Graph Delete plannerTask](https://learn.microsoft.com/en-us/graph/api/plannertask-delete), [Microsoft Graph List tasks](https://learn.microsoft.com/en-us/graph/api/plannerplan-list-tasks)
+- Backend lưu xác nhận Graph trước khi xóa dòng VBQPPL. Nếu mất phản hồi từ Sheets, worker đọc lại biên nhận và chỉ hoàn tất phần Sheets. Dashboard xác nhận đã khôi phục sau bước này. Trạng thái cần đối soát giữ nguyên dòng và chặn khôi phục hoặc chuyển lại trong lúc kết quả chưa rõ.
 
 ## Chuẩn bị triển khai và rollback
 
 1. Sau phê duyệt, sao lưu Apps Script deployment, Dashboard, checkout, cấu hình và sheet. Duy trì ACL cho file phiên và xác minh các ranh giới trong `SECURITY.md` và `P0_MANUAL_ACTIONS.md`.
 2. Triển khai Apps Script và server dùng chung với `PLANNER_QUEUE_ENABLED=false` trong môi trường Python và chưa thêm Script Property cùng tên. Dùng cửa sổ bảo trì và ngừng các thao tác chuyển mới trong lúc chuyển đổi để mỗi lượt chỉ có một đường tạo task.
 3. Bật Script Property `PLANNER_QUEUE_ENABLED=true` và đặt biến cùng tên trên server. Xác minh server từ chối tạo trực tiếp với envelope cũ và Dashboard mới chỉ dùng backend. Kiểm tra probe Graph và cổng localhost. Chỉ mở lại luồng chuyển sau khi xác nhận đủ ba tầng.
+   Nếu đang chạy tác vụ `12_sync_planner_to_webapp.py`, chờ lượt cũ kết thúc và xác nhận tác vụ dùng checkout mới. Bản mới bỏ qua yêu cầu khôi phục đang mở và kiểm tra liên kết trước khi ghi trạng thái Planner.
 4. Nghiệm thu với một văn bản mới đủ điều kiện trong cửa sổ đã duyệt. Đối chiếu biên nhận queued, một task đúng plan, bucket, phân công, checklist, thời hạn và ghi trả Task ID. Mô phỏng mất Graph ở môi trường kiểm thử và kiểm tra yêu cầu tồn tại sau restart.
-5. Khi rollback, ngừng luồng chuyển mới và dừng worker bằng cơ chế bàn giao khi hết tác vụ đang chạy. Tắt cờ worker trước, giữ nguyên cột hàng đợi và bảo toàn các job. Khôi phục đúng phiên bản của ba tầng và quy trình phiên Graph. Xử lý job đang `review` riêng. Chỉ mở lại đường tạo task cũ khi đã đối chiếu job đang chờ để tránh xử lý hai lần.
+5. Khi rollback, ngừng tiếp nhận yêu cầu chuyển và khôi phục. Chờ tác vụ đang chạy kết thúc rồi dừng worker. Tắt cờ worker, giữ nguyên cả `_Planner Outbox` và `_Planner Restore` và kiểm tra các yêu cầu đang xử lý hoặc cần đối soát. Giữ luồng cũ đóng nếu còn yêu cầu mở. Nếu phải lùi phiên bản trước khi xử lý hết, triển khai lại ứng viên để tiếp tục từ biên nhận và chỉ mở lại luồng sau khi đối chiếu Sheets và Planner. Không khôi phục bản sao Sheet chồng lên biên nhận đã xác nhận Graph.
 
 ## OAuth/MSAL
 

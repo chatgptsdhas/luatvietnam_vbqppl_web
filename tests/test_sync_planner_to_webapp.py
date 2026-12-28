@@ -89,7 +89,8 @@ class DeletedPlannerTaskSyncTests(unittest.TestCase):
         graph.assert_called_once_with("delegated-token", "GET", "/planner/tasks/task-id")
         post.assert_called_once_with(
             sync.VBQPPL_UPDATE_ACTION,
-            {"row_number": 186, "updates": expected_updates},
+            {"row_number": 186, "updates": expected_updates,
+             "planner_record": {"so_hieu": row["Số hiệu"], "task_id": "task-id", "version": ""}},
         )
         self.assertEqual(1, result["not_found_records"])
         self.assertEqual(0, result["failed_records"])
@@ -112,7 +113,8 @@ class DeletedPlannerTaskSyncTests(unittest.TestCase):
         graph.assert_not_called()
         post.assert_called_once_with(
             sync.VBQPPL_UPDATE_ACTION,
-            {"row_number": 186, "updates": expected_updates},
+            {"row_number": 186, "updates": expected_updates,
+             "planner_record": {"so_hieu": row["Số hiệu"], "task_id": "task-id", "version": ""}},
         )
         self.assertEqual("task-id", row["Planner Task ID"])
         self.assertEqual("https://planner.test/plan-id/task-id", row["Planner Task URL"])
@@ -138,6 +140,19 @@ class DeletedPlannerTaskSyncTests(unittest.TestCase):
         self.assertEqual(1, result["skipped_records"])
         self.assertEqual(0, result["deleted_cleanup_candidates"])
         self.assertEqual(0, result["deleted_cleanup_updated"])
+
+    def test_restore_owned_records_are_excluded_from_sync_and_cleanup(self):
+        rows = [{**record(stale=True), "planner_restore_status": "processing"},
+                {**record(status=sync.DELETED_SYNC_STATUS, stale=True), "planner_restore_status": "review"}]
+        with patch.object(sync, "get_records", return_value=rows), patch.object(
+            sync, "get_token"
+        ) as get_token, patch.object(sync, "webapp_post") as post:
+            result = sync.sync_planner_to_webapp()
+
+        get_token.assert_not_called()
+        post.assert_not_called()
+        self.assertEqual(2, result["skipped_records"])
+        self.assertEqual(0, result["deleted_cleanup_candidates"])
 
     def test_dry_run_reports_deleted_cleanup_candidates_without_writing_or_querying_graph(self):
         stale_deleted = record(status=sync.DELETED_SYNC_STATUS, stale=True)

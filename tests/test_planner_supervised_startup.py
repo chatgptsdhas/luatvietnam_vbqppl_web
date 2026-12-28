@@ -110,7 +110,7 @@ class StartupTests(unittest.TestCase):
                 self.assertEqual(response.json()["error_code"], "GRAPH_SESSION_EXPIRED")
                 response = post("/delete-planner-task", {**target, "planner_task_id": "fixture"})
                 self.assertEqual(response.status_code, 409)
-                self.assertEqual(response.json()["error_code"], "PLANNER_DELETE_SUSPENDED")
+                self.assertEqual(response.json()["error_code"], "PLANNER_DELETE_REQUIRES_QUEUE")
                 self.assertEqual(module.mock_calls, [])
 
                 self.assertEqual(post(sync_path, target).status_code, 200)

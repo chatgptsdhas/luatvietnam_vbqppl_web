@@ -476,8 +476,8 @@ class PlannerSyncHandler(BaseHTTPRequestHandler):
             self.verify_signed_request(raw_body)
             self.parse_json_body(raw_body)
             self.write_json(HTTPStatus.CONFLICT, {
-                "ok": False, "error_code": "PLANNER_DELETE_SUSPENDED",
-                "message": "Planner deletion during restore is temporarily suspended.",
+                "ok": False, "error_code": "PLANNER_DELETE_REQUIRES_QUEUE",
+                "message": "Submit Planner deletion through the shared restore queue.",
                 "correlationId": correlation_id,
             })
         except SecurityValidationError as sec_err:

@@ -4,6 +4,8 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import requests
+
 import ms_planner
 import planner_queue_worker as worker
 from planner_sync_security import ReplayCache, SecurityValidationError, sign_request
@@ -108,3 +110,123 @@ class QueueWorkerTests(unittest.TestCase):
                 with patch.object(ms_planner, "graph_request", return_value=response):
                     with self.assertRaises(RuntimeError):
                         ms_planner.find_task_by_title("fixture-token", "fixture-title")
+
+
+class RestoreWorkerTests(unittest.TestCase):
+    def setUp(self):
+        self.secret = "fixture-hmac"
+        self.replay = ReplayCache()
+        self.module = Mock()
+        self.record = {"ID Văn bản": "VB180", "Số hiệu": "27/2026/QH16", "Tên văn bản": "Văn bản mẫu",
+                       "Planner Task ID": "fixture-task", "Planner Plan ID": "fixture-plan",
+                       "planner_restore_version": "a" * 64}
+        self.module.get_records.return_value = [self.record]
+        self.task = {"id": "fixture-task", "planId": "fixture-plan",
+                     "title": ms_planner.build_title(self.record), "@odata.etag": 'W/"fixture"'}
+        self.job_id = str(uuid4())
+        self.attempted = False
+        self.module.webapp_post.side_effect = self.post
+        self.probe = self.enterContext(patch.object(worker, "probe_graph", return_value="HEALTHY"))
+        self.enterContext(patch.object(worker, "get_token", return_value="fixture-token"))
+        self.enterContext(patch.object(worker, "get_required_env", return_value="fixture-plan"))
+        self.graph = self.enterContext(patch.object(worker, "graph_request"))
+
+    def post(self, action, payload):
+        if action != "claim_planner_restore":
+            return {"ok": True}
+        stamp, request_id = str(int(time.time())), str(uuid4())
+        body = json.dumps({"id": self.job_id, "lease": payload["lease"], "document_id": "VB180",
+                           "so_hieu": "27/2026/QH16", "task_id": "fixture-task",
+                           "version": "a" * 64, "attempted": self.attempted})
+        path = worker.RESTORE_PATH
+        return {"envelope": {"body": body, "timestamp": stamp, "requestId": request_id, "path": path,
+                             "signature": sign_request(stamp, request_id, path, body.encode(), self.secret)}}
+
+    @staticmethod
+    def http_error(status):
+        response = requests.Response()
+        response.status_code = status
+        return requests.HTTPError(response=response)
+
+    def process(self):
+        worker.process_restore(self.module, self.secret, self.replay)
+        return self.module.webapp_post.call_args.args[1]["result"]
+
+    def graph_methods(self):
+        return [call.args[1] for call in self.graph.call_args_list]
+
+    def test_delete_fenced_and_conditional(self):
+        def graph(token, method, path, **kwargs):
+            self.assertEqual(path, "/planner/tasks/fixture-task")
+            if method == "GET":
+                return self.task
+            self.assertEqual(self.module.webapp_post.call_args.args[0], "begin_planner_restore_delete")
+            self.assertEqual(kwargs, {"headers": {"If-Match": 'W/"fixture"'}, "expected_status": 204})
+            return None
+
+        self.graph.side_effect = graph
+        self.assertEqual(self.process(), "deleted")
+        self.assertEqual(self.graph_methods(), ["GET", "DELETE"])
+
+    def test_begin_failure_prevents_delete(self):
+        def post(action, payload):
+            if action == "begin_planner_restore_delete":
+                raise RuntimeError("PLANNER_QUEUE_DISABLED")
+            return self.post(action, payload)
+
+        self.graph.return_value = self.task
+        self.module.webapp_post.side_effect = post
+        with self.assertRaisesRegex(RuntimeError, "PLANNER_QUEUE_DISABLED"):
+            worker.process_restore(self.module, self.secret, self.replay)
+        self.assertEqual(self.graph_methods(), ["GET"])
+
+    def test_lost_delete_response_reconciles_every_page_before_completion(self):
+        self.graph.side_effect = [self.task, requests.Timeout()]
+        self.assertEqual(self.process(), "retry")
+        self.attempted = True
+        self.graph.reset_mock()
+        endpoint = "/planner/plans/fixture-plan/tasks"
+        self.graph.side_effect = [self.http_error(404),
+                                  {"value": [], "@odata.nextLink": worker.GRAPH_BASE_URL + endpoint + "?page=2"},
+                                  {"value": [{"id": "unrelated-task"}]}]
+        self.assertEqual(self.process(), "deleted")
+        self.assertEqual(self.graph_methods(), ["GET", "GET", "GET"])
+        self.assertEqual(self.graph.call_args.args[2], endpoint + "?page=2")
+
+    def test_unconfirmed_graph_outcomes_do_not_finalize(self):
+        self.graph.side_effect = [self.http_error(404)]
+        self.assertEqual(self.process(), "review")
+        self.attempted = True
+        for page, result in (({"value": [{"id": "fixture-task"}]}, "retry"),
+                             ({"value": [], "@odata.nextLink": "https://fixture.invalid/next"}, "review"),
+                             (self.http_error(429), "retry")):
+            with self.subTest(page=page):
+                self.graph.reset_mock()
+                self.graph.side_effect = [self.http_error(404), page]
+                self.assertEqual(self.process(), result)
+                self.assertEqual(self.graph_methods(), ["GET", "GET"])
+
+    def test_mismatched_plan_title_or_etag_never_delete(self):
+        for changes in ({"planId": "wrong"}, {"title": "Wrong"}, {"@odata.etag": "*"}):
+            with self.subTest(changes=changes):
+                self.graph.reset_mock()
+                self.graph.return_value = {**self.task, **changes}
+                self.assertEqual(self.process(), "review")
+                self.assertEqual(self.graph_methods(), ["GET"])
+
+    def test_session_expired_preserves_request(self):
+        self.probe.return_value = "SESSION_EXPIRED"
+        self.assertEqual(self.process(), "retry")
+        self.graph.assert_not_called()
+
+    def test_tampered_restore_job_cannot_touch_graph(self):
+        def post(action, payload):
+            response = self.post(action, payload)
+            response["envelope"]["body"] = response["envelope"]["body"].replace("fixture-task", "another-task")
+            return response
+
+        self.module.webapp_post.side_effect = post
+        with self.assertRaises(SecurityValidationError):
+            worker.process_restore(self.module, self.secret, self.replay)
+        self.probe.assert_not_called()
+        self.graph.assert_not_called()

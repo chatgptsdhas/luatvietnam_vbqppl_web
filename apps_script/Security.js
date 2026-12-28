@@ -351,7 +351,8 @@ function generateCorrelationId_() {
 // ===== Signed envelope cho Planner Sync Server (P0 mục XIV) =====
 
 // Chỉ những path này được phép ký envelope — không ký payload/path tùy ý.
-const PLANNER_SYNC_ENVELOPE_ALLOWED_PATHS_ = ['/sync-webapp-to-planner', '/delete-planner-task', '/planner-queue-job'];
+const PLANNER_SYNC_ENVELOPE_ALLOWED_PATHS_ = ['/sync-webapp-to-planner', '/delete-planner-task', '/planner-queue-job',
+  '/planner-restore-delete-job'];
 const PLANNER_SYNC_ENVELOPE_DEFAULT_TTL_SECONDS_ = 60;
 
 /**

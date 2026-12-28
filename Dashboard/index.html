@@ -6528,8 +6528,8 @@
                     </button>
                 `;
             } else if (currentTab === 'transferred') {
-                if (row.planner_queue_state === 'review') {
-                    actionsHtml = '<span>Khôi phục tạm khóa</span>';
+                if (restoreIsBlocked(row)) {
+                    actionsHtml = '';
                 } else if (row._vbqpplMatch) {
                     actionsHtml = `
                         <button class="btn-outline-primary" id="btn-restore-${rId}" onclick="restoreTransferredRow(${rId})" title="Xóa khỏi sheet VBQPPL">
@@ -6538,9 +6538,9 @@
                     `;
                 } else {
                     actionsHtml = `
-                        <span title="Đã đánh dấu Đã chuyển nhưng không tìm thấy bản ghi tương ứng trong VBQPPL" style="display:inline-block;margin-right:6px;padding:2px 8px;border-radius:4px;background:#fdecea;color:#c0392b;font-size:12px;font-weight:600;white-space:nowrap;">
+                        ${row.planner_restore_status === 'restored' ? '' : `<span title="Đã đánh dấu Đã chuyển nhưng không tìm thấy bản ghi tương ứng trong VBQPPL" style="display:inline-block;margin-right:6px;padding:2px 8px;border-radius:4px;background:#fdecea;color:#c0392b;font-size:12px;font-weight:600;white-space:nowrap;">
                             <i class="fa-solid fa-triangle-exclamation"></i> Lệch trạng thái
-                        </span>
+                        </span>`}
                         <button class="btn-outline-primary" id="btn-retry-${rId}" onclick="retryTransferMismatchedRow(${rId}, '${rawSoHieu}')" title="Chuyển lại vào VBQPPL">
                             <i class="fa-solid fa-rotate-right"></i> Chuyển lại
                         </button>
@@ -6895,16 +6895,26 @@
     }
 
     function plannerQueueLabel(row) {
+        if (row?.planner_queue_state === 'review' || row?.planner_restore_status === 'review') return 'Cần đối soát';
+        switch (row?.planner_restore_status) {
+            case 'queued': return 'Đang chờ xóa task Planner và khôi phục';
+            case 'processing': return 'Đang xác minh xóa task Planner và khôi phục';
+            case 'restored': return 'Đã khôi phục văn bản';
+        }
         switch (row?.planner_queue_state) {
             case 'pending': return 'Đang chờ đồng bộ';
             case 'created': return 'Đã tạo task Planner';
-            case 'review': return 'Cần đối soát';
             default: return '';
         }
     }
 
-    async function submitTransferredRestore(row) {
-        if (!row?.planner_restore_version || row.planner_queue_state === 'review') {
+    function restoreIsBlocked(row) {
+        return row?.planner_queue_state === 'review' ||
+            ['queued', 'processing', 'review'].includes(row?.planner_restore_status);
+    }
+
+    async function submitTransferredRestore(row, deleteTask = false) {
+        if (!row?.planner_restore_version || restoreIsBlocked(row)) {
             return {ok: false, message: 'Chưa đủ điều kiện khôi phục. Vui lòng tải lại hoặc đối soát.'};
         }
         const response = await fetchWebApp(WEBAPP_URL, {
@@ -6918,6 +6928,7 @@
                     so_hieu: String(row['Số hiệu'] || '').trim(),
                     id_van_ban: String(row['ID VĂN BẢN'] || row['ID Văn bản'] || '').trim(),
                     planner_task_id: String(row['Planner Task ID'] || '').trim(),
+                    delete_planner_task: deleteTask,
                     restore_version: row.planner_restore_version,
                     restore_request_id: crypto.randomUUID()
                 }
@@ -6930,22 +6941,28 @@
 
     function restoreTransferredRow(rowNumber) {
         const row = currentRecords.find(item => item._rowNumber == rowNumber);
-        if (!row?.planner_restore_version || row.planner_queue_state === 'review') {
+        if (!row?.planner_restore_version || restoreIsBlocked(row)) {
             showToast('Chưa thể khôi phục', 'Vui lòng tải lại hoặc đối soát trạng thái Planner.', 'warning');
             return;
         }
+        const canDelete = row.planner_queue_state === 'created' && Boolean(row['Planner Task ID']);
         openConfirmDialog({
             messageHtml: 'Khôi phục <b>' + escapeHtml(row['Số hiệu']) +
-                '</b> khỏi danh sách VBQPPL. Task Planner hiện có sẽ được giữ.',
+                '</b> khỏi danh sách VBQPPL.' + (canDelete ? ' Mặc định giữ task Planner.' : ''),
+            extraHtml: canDelete ? '<label><input type="checkbox" id="restoreDeletePlannerTask"> Xóa task Planner trước khi khôi phục</label>' : '',
             confirmText: 'Xác nhận khôi phục',
             onConfirm: async () => {
+                const deleteTask = canDelete && Boolean(document.getElementById('restoreDeletePlannerTask')?.checked);
                 const button = document.getElementById('btn-restore-' + rowNumber);
                 if (button) button.disabled = true;
                 try {
-                    const result = await submitTransferredRestore(row);
-                    if (result.ok) {
+                    const result = await submitTransferredRestore(row, deleteTask);
+                    if (result.ok && result.restore_status === 'restored') {
                         showToast('Đã khôi phục', result.message, 'success');
-                        removeRowFromUI(rowNumber);
+                        await loadData();
+                    } else if (result.ok && ['queued', 'processing'].includes(result.restore_status)) {
+                        showToast('Đã tiếp nhận yêu cầu', result.message, 'info');
+                        await loadData();
                     } else {
                         showToast('Chưa thể khôi phục', result.message || 'Vui lòng tải lại hoặc đối soát.', 'warning');
                     }
@@ -7143,7 +7160,7 @@
             const soHieuLabel = soHieu || idVanBan || ('Dòng ' + rowNum);
             try {
                 const result = await submitTransferredRestore(rowData);
-                if (result.ok) {
+                if (result.ok && result.restore_status === 'restored') {
                     success++;
                     removeRowFromUI(rowNum);
                 } else {

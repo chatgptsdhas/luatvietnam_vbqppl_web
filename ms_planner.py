@@ -94,6 +94,8 @@ def graph_request(
     path: str,
     body: dict | None = None,
     headers: dict | None = None,
+    *,
+    expected_status: int | None = None,
 ) -> dict | None:
     if not token:
         raise RuntimeError("Thiếu Microsoft Graph access token.")
@@ -116,10 +118,11 @@ def graph_request(
         headers=request_headers,
         data=data,
         timeout=REQUEST_TIMEOUT_SECONDS,
+        allow_redirects=expected_status is None,
     )
     print(f"{method} {path} -> {response.status_code}")
 
-    if not response.ok:
+    if not response.ok or (expected_status is not None and response.status_code != expected_status):
         if response.status_code == 401:
             invalidate_cached_token(token)
         raise requests.HTTPError(
