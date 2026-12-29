@@ -1,6 +1,6 @@
 # GD0 / GD01 — Phiên quản trị WebApp theo vòng đời Microsoft Graph
 
-Trạng thái: ứng viên phát triển, GD01.2b (normalization + supervised monitor heartbeat). **Không merge/deploy production.**
+Trạng thái: ứng viên phát triển, GD01.2c (kiểm thử tích hợp heartbeat; chưa deploy). **Không merge/deploy production.**
 Mốc nguồn: `9067090f383d96d5f769f65016212ece39f59d2a` (PR #26). Apps Script v88 và Vercel/Windows cần xác nhận trên máy vận hành; không coi số phiên bản/HTTP health là bằng chứng Graph đang hoạt động.
 
 ## Phạm vi
@@ -47,6 +47,13 @@ Kiểm thử độc lập: `node tests/test_graph_admin_policy.js`.
 - `--check-only` không gửi heartbeat, không ghi trạng thái toast. Khi cờ bật, signed probe ở server vẫn ghi nhận quan sát an ninh bền vững để không mất expiry trước recovery.
 - Mất mạng/ACK không xác minh thì không giả định cập nhật thành công. Busy defer. Cả cờ Windows và Apps Script mặc định false; chưa thay đổi admin authorization P0.
 - Cần nghiệm thu timeout/cạnh tranh khóa Windows. Heartbeat có timeout kết nối/đọc, nhưng chưa chứng minh toàn tác vụ luôn kết thúc dưới 3 phút. Không đổi Scheduled Task hoặc mở port production trong nhánh này.
+
+### GD01.2c: nghiệm thu tích hợp bằng fixture
+
+- Baseline commit `37488afb3afe3ed2f3d22dc196fbd875f4bb2167`: Security Checks run 52435317731 SUCCESS, Python 203 ca (202 đạt, 1 skip Windows), WebApp 69/69, policy 30 assertions, Script Properties 20/20. Đây là bằng chứng CI Linux, không phải nghiệm thu máy production.
+- Bổ sung `tests/test_graph_admin_e2e.py`: HTTP loopback có chữ ký thật → monitor → Python publisher thật → VM chạy Security.js / WebApp.js / GraphAdminHeartbeat.js và policy thật; mô phỏng Graph và ContentService bằng fixture, không gọi Graph/Google production. Đối soát state/epoch, lỗi mạng, offline expiry, replay, mất ACK, sai quyền/tài khoản/plan, lock busy, chặn proxy và kiểm tra lock liên tiến trình. Kiểm thử PowerShell chạy wrapper thật với Python child/Toast giả; không tạo Windows notification hoặc Scheduled Task thật.
+- Bổ sung CI Windows Python 3.13, PowerShell và Node, tách khỏi CI Linux. Cờ bật chỉ trong fixture. Không sử dụng secret, .env hay session production. Các ca kiểm thử Windows không được coi là đạt nếu bị skip.
+- Điều kiện chuyển GD01.3: đọc kết quả CI của exact commit, xử lý mọi fail; môi trường fixture không thay thế kiểm thử thực tế Windows/GAS/Vercel khi shadow deployment. Chưa chạy Microsoft Graph thật với luồng mới, chưa xác nhận giới hạn 3 phút bằng Task Scheduler thực tế.
 
 ## GD01.3 — quản lý phiên (chưa thực hiện)
 

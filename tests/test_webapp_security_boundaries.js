@@ -185,6 +185,30 @@ function setupScriptProperties() {
   scriptProps.PLANNER_SYNC_SHARED_SECRET = 'planner-secret-test';
 }
 
+// Test-only bridge for the Python publisher. No real Apps Script, credentials
+// or spreadsheet are used. Rebuild the VM on each call to model process restart.
+if (process.argv.includes('--gd01-bridge')) {
+  const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
+  assert(Number.isSafeInteger(fixture.now));
+  resetSheets(); setupScriptProperties();
+  scriptProps.GRAPH_ADMIN_HEARTBEAT_ENABLED = fixture.enabled === false ? 'false' : 'true';
+  if (fixture.state !== null && fixture.state !== undefined) {
+    scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1 = JSON.stringify(fixture.state);
+  }
+  ctx.Date = class extends Date { static now() { return fixture.now; } };
+  if (fixture.lockBusy) {
+    ctx.LockService.getScriptLock = () => ({tryLock: () => false, releaseLock() { throw Error('Unexpected release'); }});
+  }
+  const response = callDoPost(fixture.request);
+  const raw = scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1;
+  const state = raw === undefined ? null : JSON.parse(raw);
+  const decision = fixture.sessionEpoch ?
+    ctx.graphAdminSessionDecision_(state, fixture.sessionEpoch, fixture.now) : null;
+  // Only synthetic state/response; never echo input credentials, signature or raw body.
+  process.stdout.write(JSON.stringify({response, state, decision}));
+  process.exit(0);
+}
+
 check('sha256Hex_ hashes exact UTF-8 bytes for ASCII and Vietnamese Unicode bodies', () => {
   const bodyVectors = [
     '{"so_hieu":"288/2026/NĐ-CP","dry_run":true}',

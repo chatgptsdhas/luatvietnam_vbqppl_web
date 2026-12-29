@@ -73,3 +73,34 @@ jobs:
 
       - name: Scan for hardcoded secret patterns (giá trị phát hiện được che, không in đầy đủ)
         run: python scripts/ci_secret_scan.py
+
+  gd01-windows-fixtures:
+    name: GD01 heartbeat Windows fixtures
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      GRAPH_ADMIN_HEARTBEAT_ENABLED: "false"
+      PLANNER_GRAPH_MONITOR_ENABLED: "false"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install fixture dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Require Windows PowerShell and Node
+        shell: powershell
+        run: |
+          Get-Command powershell.exe -ErrorAction Stop | Out-Null
+          node --version
+      - name: Graph heartbeat fixtures and actual Windows wrapper
+        shell: powershell
+        run: |
+          python -m unittest discover -s tests -p "test_graph_admin*.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_planner_graph_monitor.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
