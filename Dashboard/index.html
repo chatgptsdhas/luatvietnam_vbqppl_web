@@ -3446,7 +3446,7 @@
         const iconClass = type === 'success' ? 'fa-circle-check' : 'fa-circle-exclamation';
         toast.innerHTML = `
             <div class="toast-icon"><i class="fa-solid ${iconClass}"></i></div>
-            <div class="toast-content"><div class="toast-title">${title}</div><div class="toast-message">${message}</div></div>`;
+            <div class="toast-content"><div class="toast-title">${escapeHtml(title)}</div><div class="toast-message">${safeLimitedMarkup(message)}</div></div>`;
         container.appendChild(toast);
         setTimeout(() => toast.classList.add('show'), 10);
         setTimeout(() => { toast.classList.remove('show'); setTimeout(() => toast.remove(), 300); }, 5000);
@@ -3471,15 +3471,23 @@
         document.getElementById(modalId).classList.remove('show'); 
     }
 
-    function openConfirmDialog({ messageHtml, confirmText = 'Đồng ý', extraHtml = '', onConfirm }) {
+    function openConfirmDialog({ messageHtml, confirmText = 'Đồng ý', offerPlannerDelete = false, onConfirm }) {
         const messageEl = document.getElementById('confirmMessage');
         const extraEl = document.getElementById('confirmExtraOptions');
         const buttonEl = document.getElementById('btnConfirmAction');
 
-        messageEl.innerHTML = messageHtml || '';
-        extraEl.innerHTML = extraHtml || '';
-        extraEl.style.display = extraHtml ? 'block' : 'none';
-        buttonEl.innerHTML = confirmText;
+        messageEl.innerHTML = safeLimitedMarkup(messageHtml);
+        extraEl.replaceChildren();
+        if (offerPlannerDelete === true) {
+            const label = document.createElement('label');
+            const checkbox = document.createElement('input');
+            checkbox.type = 'checkbox';
+            checkbox.id = 'restoreDeletePlannerTask';
+            label.append(checkbox, document.createTextNode(' Xóa task Planner trước khi khôi phục'));
+            extraEl.appendChild(label);
+        }
+        extraEl.style.display = offerPlannerDelete === true ? 'block' : 'none';
+        buttonEl.textContent = confirmText;
         confirmActionCallback = typeof onConfirm === 'function' ? onConfirm : null;
         document.getElementById('confirmModal').classList.add('show');
     }
@@ -3542,6 +3550,93 @@
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#39;');
+    }
+
+    // Treat Sheet, Planner and API content as untrusted data.
+    function safeHttpUrl(value) {
+        try {
+            const url = new URL(String(value ?? '').trim());
+            return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+        } catch (_) { return ''; }
+    }
+
+    function safeImageUrl(value) {
+        const text = String(value ?? '').trim();
+        if (text.length <= 8000000 && /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/i.test(text)) return text;
+        return safeHttpUrl(text);
+    }
+
+    // Parse inertly and reconstruct only allowed HTML elements/attributes.
+    // Do not adopt untrusted nodes. No active URL schemes, arbitrary CSS,
+    // event attributes, IDs, forms, SVG/MathML or embedded documents.
+    function safeLimitedMarkup(value, rich = false) {
+        const source = document.createElement('template');
+        source.innerHTML = String(value ?? '');
+        const output = document.createElement('div');
+        const tags = new Set(['B','STRONG','I','EM','BR','UL','OL','LI','SPAN']);
+        if (rich) ['P','DIV','H1','H2','H3','H4','BLOCKQUOTE','PRE','CODE','U','S','A','IMG',
+                   'TABLE','THEAD','TBODY','TFOOT','TR','TD','TH','SUB','SUP','HR'].forEach(t => tags.add(t));
+        const blocked = new Set(['SCRIPT','STYLE','SVG','MATH','IFRAME','OBJECT','EMBED','TEMPLATE',
+                                 'FORM','INPUT','BUTTON','TEXTAREA','SELECT','LINK','META','BASE','NOSCRIPT']);
+        const styleRules = {
+            'text-align': /^(?:left|right|center|justify)$/,
+            'font-weight': /^(?:normal|bold|[1-9]00)$/,
+            'font-style': /^(?:normal|italic)$/,
+            'text-decoration-line': /^(?:none|underline|line-through|underline line-through)$/,
+            'color': /^(?:#[0-9a-f]{3,8}|rgba?\([\d., %]+\)|[a-z]+)$/i,
+            'background-color': /^(?:#[0-9a-f]{3,8}|rgba?\([\d., %]+\)|[a-z]+)$/i,
+            'font-size': /^(?:small|medium|large|[0-9]{1,2}(?:\.[0-9]+)?(?:px|pt|em|rem))$/,
+            'width': /^(?:auto|[0-9]{1,4}(?:\.[0-9]+)?(?:px|%))$/,
+            'height': /^(?:auto|[0-9]{1,4}(?:\.[0-9]+)?(?:px|%))$/,
+            'border-width': /^(?:0px|[1-5]px)$/,
+            'border-style': /^(?:none|solid|dashed|dotted)$/,
+            'border-color': /^(?:#[0-9a-f]{3,8}|rgba?\([\d., %]+\)|[a-z]+)$/i,
+            'border-collapse': /^(?:collapse|separate)$/,
+            'vertical-align': /^(?:top|middle|bottom|baseline)$/
+        };
+        function append(node, parent, depth) {
+            if (depth > 64) return;
+            if (node.nodeType === 3) { parent.appendChild(document.createTextNode(node.textContent)); return; }
+            if (node.nodeType !== 1 || node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || blocked.has(node.tagName)) return;
+            if (!tags.has(node.tagName)) {
+                Array.from(node.childNodes).forEach(child => append(child, parent, depth + 1));
+                return;
+            }
+            const clean = document.createElement(node.tagName.toLowerCase());
+            if (node.tagName === 'A' || node.tagName === 'IMG') {
+                const isLink = node.tagName === 'A', attr = isLink ? 'href' : 'src';
+                const url = isLink ? safeHttpUrl(node.getAttribute(attr)) : safeImageUrl(node.getAttribute(attr));
+                if (!url) {
+                    Array.from(node.childNodes).forEach(child => append(child, parent, depth + 1));
+                    return;
+                }
+                clean.setAttribute(attr, url);
+                if (isLink) {
+                    clean.setAttribute('target', '_blank');
+                    clean.setAttribute('rel', 'noopener noreferrer');
+                } else clean.setAttribute('alt', node.getAttribute('alt') || '');
+            }
+            if (rich && ['TD','TH'].includes(node.tagName)) {
+                for (const attr of ['colspan','rowspan']) {
+                    const span = node.getAttribute(attr);
+                    if (span && /^(?:[1-9]|[1-9][0-9])$/.test(span)) clean.setAttribute(attr, span);
+                }
+            }
+            for (const [property, pattern] of Object.entries(styleRules)) {
+                if (!rich && !['color','font-weight','font-size'].includes(property)) continue;
+                const style = node.style.getPropertyValue(property);
+                if (style && pattern.test(style)) clean.style.setProperty(property, style);
+            }
+            if (rich && !clean.style.textAlign) {
+                for (const align of ['center','right','justify']) {
+                    if (node.classList.contains('ql-align-' + align)) clean.style.textAlign = align;
+                }
+            }
+            Array.from(node.childNodes).forEach(child => append(child, clean, depth + 1));
+            parent.appendChild(clean);
+        }
+        Array.from(source.content.childNodes).forEach(node => append(node, output, 0));
+        return output.innerHTML;
     }
 
     function clampNumber(value, min, max, fallback) {
@@ -4626,9 +4721,9 @@
         }
         sortedDepts.forEach(bp => {
             const selected = reportSelectedDepts.includes(bp);
-            const encodedValue = encodeURIComponent(bp);
+            const encodedValue = escapeHtml(bp);
             dropdown.innerHTML += `
-                <div class="bo-phan-option report-dept-option ${selected ? 'selected' : ''}" onclick="toggleReportDept(decodeURIComponent('${encodedValue}'))">
+                <div class="bo-phan-option report-dept-option ${selected ? 'selected' : ''}" data-value="${encodedValue}" onclick="toggleReportDept(this.dataset.value)">
                     <span class="report-dept-check">${selected ? '<i class="fa-solid fa-check"></i>' : ''}</span>
                     <span>${escapeHtml(bp)}</span>
                 </div>
@@ -4662,9 +4757,9 @@
         }
         sortedPeople.forEach(person => {
             const selected = reportSelectedPeople.includes(person);
-            const encodedValue = encodeURIComponent(person);
+            const encodedValue = escapeHtml(person);
             dropdown.innerHTML += `
-                <div class="bo-phan-option report-dept-option ${selected ? 'selected' : ''}" onclick="toggleReportPerson(decodeURIComponent('${encodedValue}'))">
+                <div class="bo-phan-option report-dept-option ${selected ? 'selected' : ''}" data-value="${encodedValue}" onclick="toggleReportPerson(this.dataset.value)">
                     <span class="report-dept-check">${selected ? '<i class="fa-solid fa-check"></i>' : ''}</span>
                     <span>${escapeHtml(person)}</span>
                 </div>
@@ -5432,8 +5527,8 @@
                 <td class="text-center" style="white-space: nowrap;">${escapeHtml(row.nextDue || '--')}</td>
                 <td class="text-center"><span class="overdue-val">${row.daysOverdue}</span></td>
                 <td class="text-center">
-                    ${row.taskUrl
-                        ? `<a href="${escapeHtml(row.taskUrl)}" target="_blank" rel="noopener noreferrer" class="planner-task-link" title="Mở task Planner"><i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 11px;"></i></a>`
+                    ${safeHttpUrl(row.taskUrl)
+                        ? `<a href="${escapeHtml(safeHttpUrl(row.taskUrl))}" target="_blank" rel="noopener noreferrer" class="planner-task-link" title="Mở task Planner"><i class="fa-solid fa-arrow-up-right-from-square" style="font-size: 11px;"></i></a>`
                         : '<span class="text-muted-cell">--</span>'
                     }
                 </td>
@@ -6550,15 +6645,17 @@
         // 3. Vòng lặp vẽ giao diện của bạn giữ nguyên 100%
         data.forEach(row => {
             // ... (Phần code bên trong forEach của bạn giữ nguyên không sửa 1 chữ nào)
-            const rId = row._rowNumber;
-            const linkVanBan = row['Link Văn bản'] ? String(row['Link Văn bản']).trim() : '';
+            const rId = Number(row._rowNumber);
+            if (!Number.isSafeInteger(rId) || rId < 2) return;
+            const linkVanBan = safeHttpUrl(row['Link Văn bản']);
             const rawSoHieu = isExpired ? (row['Số hiệu bị xử lý'] || '-') : (row['Số hiệu'] || '-');
             const rawTenVanBan = isExpired ? (row['Tên văn bản bị xử lý'] || 'Chưa bóc tách được (Hệ thống tự quét)') : (row['Tên văn bản'] || '-');
-            const rawLoai = isExpired ? (row['Trạng thái xử lý'] || '-') : (row['Loại văn bản'] || '-');
+            const rawLoai = String(isExpired ? (row['Trạng thái xử lý'] || '-') : (row['Loại văn bản'] || '-'));
+            const safeNumber = escapeHtml(rawSoHieu);
 
             const soHieuHtml = linkVanBan && !isExpired
-                ? `<a href="${linkVanBan}" target="_blank" class="doc-link" title="Mở văn bản gốc">${rawSoHieu}</a>`
-                : `<span style="font-weight:600;">${rawSoHieu}</span>`;
+                ? `<a href="${escapeHtml(linkVanBan)}" target="_blank" rel="noopener noreferrer" class="doc-link" title="Mở văn bản gốc">${safeNumber}</a>`
+                : `<span style="font-weight:600;">${safeNumber}</span>`;
 
             const plannerLabel = plannerQueueLabel(row);
             const plannerLabelHtml = plannerLabel ? '<div class="doc-meta">' + escapeHtml(plannerLabel) + '</div>' : '';
@@ -6568,7 +6665,7 @@
                 let rejectButtonHtml = '';
                 if (trangThaiDuyet === 'Chờ kiểm tra' || trangThaiDuyet === 'Cần kiểm tra') {
                     rejectButtonHtml = `
-                        <button class="btn-reject" id="btn-reject-${rId}" onclick="rejectRow(${rId}, '${rawSoHieu}')" title="Đánh dấu không liên quan">
+                        <button class="btn-reject" id="btn-reject-${rId}" data-so-hieu="${safeNumber}" onclick="rejectRow(${rId}, this.dataset.soHieu)" title="Đánh dấu không liên quan">
                             <i class="fa-solid fa-ban"></i> Bỏ qua
                         </button>
                     `;
@@ -6583,7 +6680,7 @@
                 `;
             } else if (currentTab === 'irrelevant') {
                 actionsHtml = `
-                    <button class="btn-outline-primary" id="btn-restore-${rId}" onclick="restoreRow(${rId}, '${rawSoHieu}')" title="Khôi phục về trạng thái chờ xử lý">
+                    <button class="btn-outline-primary" id="btn-restore-${rId}" data-so-hieu="${safeNumber}" onclick="restoreRow(${rId}, this.dataset.soHieu)" title="Khôi phục về trạng thái chờ xử lý">
                         <i class="fa-solid fa-rotate-left"></i> Khôi phục
                     </button>
                 `;
@@ -6607,10 +6704,10 @@
                         ${row.planner_restore_status === 'restored' ? '' : `<span title="Đã đánh dấu Đã chuyển nhưng không tìm thấy bản ghi tương ứng trong VBQPPL" style="display:inline-block;margin-right:6px;padding:2px 8px;border-radius:4px;background:#fdecea;color:#c0392b;font-size:12px;font-weight:600;white-space:nowrap;">
                             <i class="fa-solid fa-triangle-exclamation"></i> Lệch trạng thái
                         </span>`}
-                        <button class="btn-outline-primary" id="btn-retry-${rId}" onclick="retryTransferMismatchedRow(${rId}, '${rawSoHieu}')" title="Chuyển lại vào VBQPPL">
+                        <button class="btn-outline-primary" id="btn-retry-${rId}" data-so-hieu="${safeNumber}" onclick="retryTransferMismatchedRow(${rId}, this.dataset.soHieu)" title="Chuyển lại vào VBQPPL">
                             <i class="fa-solid fa-rotate-right"></i> Chuyển lại
                         </button>
-                        <button class="btn-outline-primary" onclick="resetMismatchedRowToPending(${rId}, '${rawSoHieu}')" title="Reset về Chờ kiểm tra">
+                        <button class="btn-outline-primary" data-so-hieu="${safeNumber}" onclick="resetMismatchedRowToPending(${rId}, this.dataset.soHieu)" title="Reset về Chờ kiểm tra">
                             <i class="fa-solid fa-arrow-rotate-left"></i> Reset
                         </button>
                     `;
@@ -6636,12 +6733,12 @@
                 const soHieuVD = String(row['Số hiệu văn bản'] || '').trim() || '—';
                 const tenVanBanVD = String(row['Tên văn bản'] || '').trim() || '—';
                 const diinhKemRaw = String(row['Đính kèm văn bản (định dạng pdf)'] || '').trim();
-                const firstLink = diinhKemRaw ? diinhKemRaw.split(/[\n,;]+/)[0].trim() : '';
+                const firstLink = diinhKemRaw ? safeHttpUrl(diinhKemRaw.split(/[\n,;]+/)[0]) : '';
                 const tenVanBanHtml = firstLink
-                    ? `<a href="${firstLink}" target="_blank" rel="noopener noreferrer" class="doc-link" title="Mở file đính kèm">${tenVanBanVD}</a>`
-                    : `<div class="doc-title">${tenVanBanVD}</div>`;
+                    ? `<a href="${escapeHtml(firstLink)}" target="_blank" rel="noopener noreferrer" class="doc-link" title="Mở file đính kèm">${escapeHtml(tenVanBanVD)}</a>`
+                    : `<div class="doc-title">${escapeHtml(tenVanBanVD)}</div>`;
                 trMain.innerHTML = `
-                    <td>${soHieuVD}</td>
+                    <td>${escapeHtml(soHieuVD)}</td>
                     <td>${tenVanBanHtml}</td>
                     <td style="text-align: right; white-space: nowrap;">${actionsHtml}</td>
                 `;
@@ -6650,9 +6747,9 @@
                     <td class="col-checkbox"><input type="checkbox" class="row-checkbox" data-row="${rId}" ${selectedRows.has(rId) ? 'checked' : ''} onchange="toggleRowSelection(${rId}, this)"></td>
                     <td>${soHieuHtml}</td>
                     <td style="text-align: center;">
-                        <span class="badge ${isExpired ? (rawLoai.includes('Chờ xóa') ? 'badge-orange' : 'badge-gray') : getBadgeClass(rawLoai)}">${rawLoai}</span>
+                        <span class="badge ${isExpired ? (rawLoai.includes('Chờ xóa') ? 'badge-orange' : 'badge-gray') : getBadgeClass(rawLoai)}">${escapeHtml(rawLoai)}</span>
                     </td>
-                    <td><div class="doc-title">${rawTenVanBan}</div>${plannerLabelHtml}</td>
+                    <td><div class="doc-title">${escapeHtml(rawTenVanBan)}</div>${plannerLabelHtml}</td>
                     <td style="text-align: right; white-space: nowrap;">
                         ${actionsHtml}
                     </td>
@@ -6804,7 +6901,7 @@
         try {
             const result = await transferRecordToVbqppl(rowNumber);
             if (result.ok) {
-                showToast("Đã chuyển!", `Văn bản <strong>${soHieu}</strong> đã được chuyển thành công.`, "success");
+                showToast("Đã chuyển!", `Văn bản <strong>${escapeHtml(soHieu)}</strong> đã được chuyển thành công.`, "success");
                 removeRowFromUI(rowNumber);
                 showPlannerQueueReceipt(result);
             } else {
@@ -6812,9 +6909,9 @@
 
                 // Hiển thị lý do cụ thể nếu thiếu trường bắt buộc
                 if (result.reason === 'missing_fields' && result.missing) {
-                    showToast("Không thể chuyển!", `Còn thiếu thông tin: <b>${result.missing.join(', ')}</b>`, "error");
+                    showToast("Không thể chuyển!", `Còn thiếu thông tin: <b>${escapeHtml(result.missing.join(', '))}</b>`, "error");
                 } else if (result.reason === 'duplicate') {
-                    showToast("Trùng số hiệu!", `Văn bản <b>${soHieu}</b> đã tồn tại trong danh sách chính.`, "error");
+                    showToast("Trùng số hiệu!", `Văn bản <b>${escapeHtml(soHieu)}</b> đã tồn tại trong danh sách chính.`, "error");
                 } else {
                     showToast("Lỗi chuyển dữ liệu", result.message || "Không rõ lỗi.", "error");
                 }
@@ -6885,7 +6982,7 @@
     }
 
     function rejectRow(rowNumber, soHieu) {
-        const msg = `Bạn có chắc chắn muốn đánh dấu văn bản <br><strong style="color: var(--has-navy); font-size: 16px;">[${soHieu}]</strong><br> là <b>KHÔNG LIÊN QUAN</b>?`;
+        const msg = `Bạn có chắc chắn muốn đánh dấu văn bản <br><strong style="color: var(--has-navy); font-size: 16px;">[${escapeHtml(soHieu)}]</strong><br> là <b>KHÔNG LIÊN QUAN</b>?`;
         openConfirmDialog({
             messageHtml: msg,
             confirmText: 'Đồng ý bỏ qua',
@@ -6914,7 +7011,7 @@
             const result = await response.json();
             if (handleAdminSessionResponse(result)) return;
             if (result.ok) {
-                showToast("Đã loại bỏ!", `Đã đánh dấu ${soHieu} là Không liên quan.`, "success");
+                showToast("Đã loại bỏ!", `Đã đánh dấu ${escapeHtml(soHieu)} là Không liên quan.`, "success");
                 removeRowFromUI(rowNumber);
             } else {
                 if(btn) { btn.disabled = false; btn.innerHTML = `<i class="fa-solid fa-ban"></i> Bỏ qua`; }
@@ -6948,7 +7045,7 @@
             const result = await response.json();
             if (handleAdminSessionResponse(result)) return;
             if (result.ok) {
-                showToast("Đã khôi phục!", `Đã khôi phục ${soHieu} về danh sách chờ xử lý.`, "success");
+                showToast("Đã khôi phục!", `Đã khôi phục ${escapeHtml(soHieu)} về danh sách chờ xử lý.`, "success");
                 removeRowFromUI(rowNumber);
             } else {
                 if(btn) { btn.disabled = false; btn.innerHTML = `<i class="fa-solid fa-rotate-left"></i> Khôi phục`; }
@@ -7015,7 +7112,7 @@
         openConfirmDialog({
             messageHtml: 'Khôi phục <b>' + escapeHtml(row['Số hiệu']) +
                 '</b> khỏi danh sách VBQPPL.' + (canDelete ? ' Mặc định giữ task Planner.' : ''),
-            extraHtml: canDelete ? '<label><input type="checkbox" id="restoreDeletePlannerTask"> Xóa task Planner trước khi khôi phục</label>' : '',
+            offerPlannerDelete: canDelete,
             confirmText: 'Xác nhận khôi phục',
             onConfirm: async () => {
                 const deleteTask = canDelete && Boolean(document.getElementById('restoreDeletePlannerTask')?.checked);
@@ -7296,12 +7393,12 @@
 
         trackDocView(rowData['Số hiệu'], rowData['Tên văn bản'], rowData['Lĩnh vực']);
 
-        let linkGoc = rowData['Link Văn bản'] ? String(rowData['Link Văn bản']).trim() : '';
+        let linkGoc = safeHttpUrl(rowData['Link Văn bản']);
         let soHieuHtml = linkGoc 
-            ? `<a href="${linkGoc}" target="_blank" style="color: #1976d2; text-decoration: none; font-weight: bold;" title="Mở văn bản gốc">${rowData['Số hiệu'] || '--'} <i class="fa-solid fa-up-right-from-square" style="font-size: 11px;"></i></a>`
-            : `<span style="font-weight: 500;">${rowData['Số hiệu'] || '--'}</span>`;
+            ? `<a href="${escapeHtml(linkGoc)}" target="_blank" rel="noopener noreferrer" style="color: #1976d2; text-decoration: none; font-weight: bold;" title="Mở văn bản gốc">${escapeHtml(rowData['Số hiệu'] || '--')} <i class="fa-solid fa-up-right-from-square" style="font-size: 11px;"></i></a>`
+            : `<span style="font-weight: 500;">${escapeHtml(rowData['Số hiệu'] || '--')}</span>`;
 
-        let rawDate = rowData['Ngày hiệu lực'] || '--';
+        let rawDate = String(rowData['Ngày hiệu lực'] || '--');
         let ngayHieuLuc = rawDate;
         if(rawDate !== '--' && rawDate.includes('T')) {
             const d = new Date(rawDate);
@@ -7349,8 +7446,9 @@
         const currentCheckpoint = rowData['Current Checkpoint'] ? String(rowData['Current Checkpoint']).trim() : '--';
         const nextResponseDue = formatPlannerDate(rowData['Next Response Due']);
 
-        const plannerActionHtml = plannerTaskUrl
-            ? `<a href="${escapeHtml(plannerTaskUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; margin: 0 0 8px 0; color: #1976d2; font-weight: 600; text-decoration: none;">Task đã được tạo trên Planner</a>`
+        const safePlannerUrl = safeHttpUrl(plannerTaskUrl);
+        const plannerActionHtml = safePlannerUrl
+            ? `<a href="${escapeHtml(safePlannerUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; margin: 0 0 8px 0; color: #1976d2; font-weight: 600; text-decoration: none;">Task đã được tạo trên Planner</a>`
             : `<p style="margin: 0 0 8px 0; color: #1976d2; font-weight: 600;">Task đã được tạo trên Planner</p>`;
 
         const plannerLabel = plannerQueueLabel(rowData);
@@ -7384,10 +7482,10 @@
         // XỬ LÝ VĂN BẢN LIÊN QUAN: Luôn hiển thị, nếu rỗng thì báo "Không có" màu đỏ
         const emptyText = '<span style="color: red; font-weight: 500;">Không có</span>';
         
-        let canCuPhapLy = rowData['Căn cứ pháp lý'] ? rowData['Căn cứ pháp lý'].replace(/\n/g, '<br>') : emptyText;
-        let huongDanThucHien = rowData['Hướng dẫn thực hiện'] ? rowData['Hướng dẫn thực hiện'].replace(/\n/g, '<br>') : emptyText;
-        let suaDoiCho = rowData['Sửa đổi, bổ sung cho'] ? rowData['Sửa đổi, bổ sung cho'].replace(/\n/g, '<br>') : emptyText;
-        let suaDoiBoi = rowData['Sửa đổi, bổ sung bởi'] ? rowData['Sửa đổi, bổ sung bởi'].replace(/\n/g, '<br>') : emptyText;
+        let canCuPhapLy = rowData['Căn cứ pháp lý'] ? escapeHtml(rowData['Căn cứ pháp lý']).replace(/\n/g, '<br>') : emptyText;
+        let huongDanThucHien = rowData['Hướng dẫn thực hiện'] ? escapeHtml(rowData['Hướng dẫn thực hiện']).replace(/\n/g, '<br>') : emptyText;
+        let suaDoiCho = rowData['Sửa đổi, bổ sung cho'] ? escapeHtml(rowData['Sửa đổi, bổ sung cho']).replace(/\n/g, '<br>') : emptyText;
+        let suaDoiBoi = rowData['Sửa đổi, bổ sung bởi'] ? escapeHtml(rowData['Sửa đổi, bổ sung bởi']).replace(/\n/g, '<br>') : emptyText;
 
         let vanBanLienQuanHtml = `
             <p style="margin: 5px 0 10px 0;">${renderRelationLabelWithTooltip('Căn cứ pháp lý')}<br>${canCuPhapLy}</p>
@@ -7399,7 +7497,7 @@
         const detailHtml = `
             <div style="margin-bottom: 15px;">
                 <h4 style="color: #d32f2f; margin: 0 0 10px 0; font-size: 16px;">
-                    <i class="fa-solid fa-scale-balanced"></i> ${rowData['Tên văn bản'] || 'Đang cập nhật'}
+                    <i class="fa-solid fa-scale-balanced"></i> ${escapeHtml(rowData['Tên văn bản'] || 'Đang cập nhật')}
                 </h4>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; background: #f8f9fa; padding: 15px; border-radius: 6px;">
                     <div>
@@ -7407,14 +7505,14 @@
                         <p style="margin: 2px 0 10px 0;">${soHieuHtml}</p>
                         
                         <p style="margin: 0; color: #5f6368; font-size: 12px;">Ngày hiệu lực</p>
-                        <p style="margin: 2px 0 0 0; font-weight: 500;">${ngayHieuLuc}</p>
+                        <p style="margin: 2px 0 0 0; font-weight: 500;">${escapeHtml(ngayHieuLuc)}</p>
                     </div>
                     <div>
                         <p style="margin: 0; color: #5f6368; font-size: 12px;">Mức độ tác động</p>
-                        <p style="margin: 2px 0 10px 0; font-weight: 500;">${rowData['Mức độ tác động'] || '--'}</p>
+                        <p style="margin: 2px 0 10px 0; font-weight: 500;">${escapeHtml(rowData['Mức độ tác động'] || '--')}</p>
 
                         <p style="margin: 0; color: #5f6368; font-size: 12px;">Bộ phận chủ trì</p>
-                        <p style="margin: 2px 0 0 0; color: #d32f2f; font-weight: bold;">${rowData['Bộ phận chủ trì'] || '--'}</p>
+                        <p style="margin: 2px 0 0 0; color: #d32f2f; font-weight: bold;">${escapeHtml(rowData['Bộ phận chủ trì'] || '--')}</p>
                     </div>
                 </div>
             </div>
@@ -7449,7 +7547,10 @@
             
             // Thêm các lựa chọn vào Dropdown
             uniqueValues.sort().forEach(val => {
-                selectEle.innerHTML += `<option value="${val}">${val}</option>`;
+                const option = document.createElement('option');
+                option.value = String(val);
+                option.textContent = String(val);
+                selectEle.appendChild(option);
             });
         });
     }
@@ -7873,7 +7974,7 @@
         if (!row) return;
 
         const diinhKemRaw = String(row['Đính kèm văn bản (định dạng pdf)'] || '').trim();
-        const links = diinhKemRaw ? diinhKemRaw.split(/[\n,;]+/).map(s => s.trim()).filter(Boolean) : [];
+        const links = diinhKemRaw ? diinhKemRaw.split(/[\n,;]+/).map(s => safeHttpUrl(s)).filter(Boolean) : [];
         const attachmentHtml = links.length > 0
             ? links.map((lnk, i) => `<a href="${escapeHtml(lnk)}" target="_blank" rel="noopener noreferrer" style="color:#1a73e8; display:inline-block; margin-right:8px;">Mở file đính kèm${links.length > 1 ? ' ' + (i + 1) : ''}</a>`).join('')
             : '<span style="color: red; font-weight: 500;">Không có</span>';
@@ -8147,7 +8248,7 @@ function getOrInitIntroEditor() {
         if (!box) return;
         const html = _introQuillEditor.root.innerHTML;
         const isEmpty = !html || html.trim() === '<p><br></p>';
-        box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : html;
+        box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : safeLimitedMarkup(html, true);
     });
 
     // Kéo góc để thay đổi kích thước ảnh
@@ -8261,7 +8362,7 @@ function _handleBorderToggle() {
     if (box) {
         const html = editor.root.innerHTML;
         box.innerHTML = (!html || html.trim() === '<p><br></p>')
-            ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : html;
+            ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : safeLimitedMarkup(html, true);
     }
 }
 
@@ -8388,7 +8489,7 @@ function _initImageDrag(editor) {
                 if (box) {
                     var html = editor.root.innerHTML;
                     var isEmpty = !html || html.trim() === '<p><br></p>';
-                    box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : html;
+                    box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : safeLimitedMarkup(html, true);
                 }
             }
             document.addEventListener('mousemove', onMove);
@@ -8466,20 +8567,7 @@ function insertIntroTable() {
 
 // Chuyển ql-align-* class (định dạng cũ) sang inline style để Quill style-attributor nhận đúng
 function _normalizeAlignToInlineStyle(html) {
-    if (!html || html.indexOf('ql-align') === -1) return html;
-    const tmp = document.createElement('div');
-    tmp.innerHTML = html;
-    const MAP = { 'ql-align-center': 'center', 'ql-align-right': 'right', 'ql-align-justify': 'justify' };
-    tmp.querySelectorAll('[class]').forEach(function(el) {
-        Object.keys(MAP).forEach(function(cls) {
-            if (el.classList.contains(cls)) {
-                if (!el.style.textAlign) el.style.textAlign = MAP[cls];
-                el.classList.remove(cls);
-            }
-        });
-        if (!el.className) el.removeAttribute('class');
-    });
-    return tmp.innerHTML;
+    return safeLimitedMarkup(html, true);
 }
 
 async function loadIntroContent() {
@@ -8521,8 +8609,8 @@ function renderIntroView(data) {
     }
 
     let html = '<div class="intro-section">';
-    if (data.image_url) {
-        html += `<img src="${escapeHtml(data.image_url)}" alt="Ảnh giới thiệu" class="intro-view-image" onerror="this.style.display='none'">`;
+    if (safeImageUrl(data.image_url)) {
+        html += `<img src="${escapeHtml(safeImageUrl(data.image_url))}" alt="Ảnh giới thiệu" class="intro-view-image" onerror="this.style.display='none'">`;
     }
     if (data.title) html += `<h2>${escapeHtml(data.title)}</h2>`;
     if (data.updated_at) {
@@ -8533,7 +8621,7 @@ function renderIntroView(data) {
             }
         } catch(e) {}
     }
-    if (data.content) html += `<div class="intro-view-body">${data.content}</div>`;
+    if (data.content) html += `<div class="intro-view-body">${safeLimitedMarkup(data.content, true)}</div>`;
     html += '</div>';
     viewContent.innerHTML = html;
 }
@@ -8575,7 +8663,7 @@ function showIntroEditMode() {
     if (box) {
         const html = editor.root.innerHTML;
         const isEmpty = !html || html.trim() === '<p><br></p>';
-        box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : html;
+        box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : safeLimitedMarkup(html, true);
     }
 
     if (data.image_url) previewIntroImage();
@@ -8593,8 +8681,9 @@ function previewIntroImage() {
     const wrap = document.getElementById('introImagePreviewWrap');
     const img = document.getElementById('introImagePreview');
     const warn = document.getElementById('introImageLocalWarning');
-    if (!url) { if (wrap) wrap.style.display = 'none'; return; }
-    img.src = url;
+    const safe = safeImageUrl(url);
+    if (!safe) { img.removeAttribute('src'); if (wrap) wrap.style.display = 'none'; return; }
+    img.src = safe;
     wrap.style.display = 'block';
     warn.style.display = url.startsWith('data:') ? 'block' : 'none';
 }
@@ -8604,7 +8693,8 @@ function handleIntroImageFile(input) {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = function(e) {
-        const dataUrl = e.target.result;
+        const dataUrl = safeImageUrl(e.target.result);
+        if (!dataUrl) { showToast('Ảnh không hợp lệ', 'Chỉ hỗ trợ ảnh PNG, JPEG, GIF hoặc WebP.', 'warning'); return; }
         document.getElementById('introEditImageUrl').value = dataUrl;
         const wrap = document.getElementById('introImagePreviewWrap');
         const img = document.getElementById('introImagePreview');
@@ -8623,7 +8713,7 @@ function updateIntroPreview() {
     if (!box || !editor) return;
     const html = editor.root.innerHTML;
     const isEmpty = !html || html.trim() === '<p><br></p>';
-    box.innerHTML = isEmpty ? '<em style="color:#bbb;">Chưa có nội dung.</em>' : html;
+    box.innerHTML = isEmpty ? '<em style="color:#bbb;">Chưa có nội dung.</em>' : safeLimitedMarkup(html, true);
 }
 
 async function reloadIntroFromServer() {
@@ -8761,9 +8851,9 @@ async function saveIntroContent() {
     function capNhatSelect(id, danhSach, giaTriChon = "") {
     const select = document.getElementById(id);
     const textMacDinh = select.options[0].text; 
-    select.innerHTML = `<option value="">${textMacDinh}</option>`;
+    select.replaceChildren(new Option(textMacDinh, ''));
     danhSach.forEach(item => {
-        select.innerHTML += `<option value="${item}" ${item === giaTriChon ? 'selected' : ''}>${item}</option>`;
+        select.add(new Option(String(item), String(item), false, item === giaTriChon));
     });
 }
 
@@ -8916,10 +9006,10 @@ async function saveIntroContent() {
 
         container.innerHTML = '';
         danhSachBoPhanDaChon.forEach(bp => {
-            const mauNen = mauBoPhan[bp] || '#edf2f7';
+            const mauNen = sanitizeHexColor(mauBoPhan[bp], '#edf2f7');
             container.innerHTML += `
                 <div class="bo-phan-badge" style="background-color: ${mauNen};">
-                    ${bp} <span class="badge-close" onclick="xoaBoPhan(event, '${bp}')">×</span>
+                    ${escapeHtml(bp)} <span class="badge-close" data-value="${escapeHtml(bp)}" onclick="xoaBoPhan(event, this.dataset.value)">×</span>
                 </div>
             `;
         });
@@ -9124,7 +9214,7 @@ function _renderDocviewAnalytics(data) {
                     + '<td style="font-weight:600;white-space:nowrap;color:var(--has-navy)">' + escapeHtml(doc.so_hieu || '') + '</td>'
                     + '<td style="max-width:280px;word-break:break-word;line-height:1.4">' + escapeHtml(doc.ten_van_ban || '') + '</td>'
                     + '<td><span class="badge badge-blue" style="font-size:11px">' + escapeHtml(doc.linh_vuc || '') + '</span></td>'
-                    + '<td style="text-align:right;font-weight:700;color:var(--has-teal)">' + doc.count + '</td>'
+                    + '<td style="text-align:right;font-weight:700;color:var(--has-teal)">' + (Number(doc.count) || 0) + '</td>'
                     + '</tr>';
             });
             html += '</tbody></table>';
