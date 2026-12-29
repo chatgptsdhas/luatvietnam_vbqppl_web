@@ -211,6 +211,8 @@ function doPost(e) {
         return jsonResponse_(graphAdminStartSession_(request.payload));
       case 'refresh_admin_graph_session':
         return jsonResponse_(graphAdminRefreshSession_(request.payload));
+      case 'renew_admin_graph_session':
+        return jsonResponse_(graphAdminRenewSession_(request.payload));
       case 'logout_admin_graph_session':
         return jsonResponse_(graphAdminLogoutSession_(request.payload));
 

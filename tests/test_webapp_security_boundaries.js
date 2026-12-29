@@ -1034,6 +1034,7 @@ function graphSessionFixture() {
   }
   function login(password = 'P0AdminPass!') { return call('start_admin_graph_session', {password}); }
   function refresh(handle) { return call('refresh_admin_graph_session', {refresh_handle: handle}); }
+  function renew(handle) { return call('renew_admin_graph_session', {refresh_handle: handle}); }
   function logout(handle) { return call('logout_admin_graph_session', {refresh_handle: handle}); }
   function admin(access, action = 'validate_admin_session', payload = {}) {
     return call(action, payload, {admin_session: access});
@@ -1041,7 +1042,7 @@ function graphSessionFixture() {
   function advance(ms) { now += ms; }
   function registry() { return JSON.parse(scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1); }
   state('HEALTHY');
-  return {call, login, refresh, logout, admin, advance, state, registry, dispose() { delete ctx.Date; }};
+  return {call, login, refresh, renew, logout, admin, advance, state, registry, dispose() { delete ctx.Date; }};
 }
 function graphSessionCheck(name, fn) {
   check(name, () => {
@@ -1183,7 +1184,8 @@ graphSessionCheck('GD01.3 registry corruption fails closed; cap does not silentl
   const a = f.login();
   const r = f.registry();
   while (r.sessions.length < 32) r.sessions.push({id: crypto.randomUUID(),
-    digest: crypto.randomBytes(32).toString('hex'), createdAt: Date.now()});
+    digest: crypto.randomBytes(32).toString('hex'), createdAt: r.sessions[0].createdAt,
+    renewedAt: r.sessions[0].renewedAt, pendingAt: null});
   scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1 = JSON.stringify(r);
   assert.strictEqual(f.login().error, 'ADMIN_GRAPH_SESSION_LIMIT');
   assert.strictEqual(f.admin(a.adminSession).ok, true);
@@ -1250,6 +1252,111 @@ graphSessionCheck('GD01.6 editor-only revoke-all keeps activation marker and den
   assert.strictEqual(f.refresh(a.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
   assert.strictEqual(f.admin(b.adminSession).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
   assert.strictEqual(f.login().ok, true);
+});
+
+graphSessionCheck('GD01 rotation is idempotent before confirmation and revokes both old refresh and access generation', f => {
+  const a = f.login(), h = a.refreshHandle;
+  assert.strictEqual(f.renew(h).renewed, false);
+  f.advance(30 * 86400000); f.state('HEALTHY');
+  const before = f.refresh(h);
+  assert.strictEqual(before.renewalDue, true);
+  const first = f.renew(h);
+  assert.strictEqual(first.renewed, true);
+  assert.notStrictEqual(first.refreshHandle, h);
+  assert.strictEqual(first.cookieMaxAge, 180 * 86400);
+  const prepared = scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1;
+  // Two tabs see the old cookie; first Set-Cookie response is lost.
+  f.advance(2000);
+  const repeated = f.renew(h);
+  assert.strictEqual(repeated.refreshHandle, first.refreshHandle);
+  assert.strictEqual(repeated.cookieMaxAge, first.cookieMaxAge - 2);
+  assert.strictEqual(scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1, prepared);
+  assert.strictEqual(f.refresh(h).renewalDue, true);
+  assert.strictEqual(f.admin(before.adminSession).ok, true);
+  assert.ok(!prepared.includes(first.refreshHandle));
+  // Browser presents successor. Confirmation response is lost too.
+  const b = f.refresh(first.refreshHandle);
+  assert.strictEqual(b.ok, true);
+  assert.strictEqual(b.renewalDue, false);
+  assert.strictEqual(f.refresh(h).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.renew(h).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.admin(before.adminSession).error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(f.admin(b.adminSession).ok, true);
+  assert.strictEqual(f.refresh(first.refreshHandle).ok, true);
+  assert.strictEqual(f.renew(first.refreshHandle).renewed, false);
+  assert.strictEqual(f.registry().sessions.length, 1);
+});
+
+graphSessionCheck('GD01 rolling renewal survives years of active use without absolute login age', f => {
+  let handle = f.login().refreshHandle;
+  const createdAt = f.registry().sessions[0].createdAt;
+  for (let i = 0; i < 24; i++) {
+    f.advance(30 * 86400000); f.state('HEALTHY');
+    const next = f.renew(handle);
+    assert.strictEqual(next.renewed, true);
+    assert.strictEqual(f.refresh(next.refreshHandle).ok, true);
+    assert.strictEqual(f.refresh(handle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+    handle = next.refreshHandle;
+  }
+  assert.strictEqual(f.registry().sessions[0].createdAt, createdAt);
+  f.advance(180 * 86400000); f.state('HEALTHY');
+  assert.strictEqual(f.refresh(handle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+});
+
+graphSessionCheck('GD01 pending successor does not extend old deadline or bypass Graph outage/expiry', f => {
+  const h = f.login().refreshHandle;
+  f.advance(30 * 86400000); f.state('HEALTHY');
+  const successor = f.renew(h).refreshHandle;
+  const prepared = scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1;
+  f.state('NETWORK_ERROR');
+  for (const handle of [h, successor]) {
+    assert.strictEqual(f.renew(handle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+    assert.strictEqual(f.refresh(handle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  }
+  assert.strictEqual(scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1, prepared);
+  f.state('SESSION_EXPIRED', true); f.state('HEALTHY');
+  assert.strictEqual(f.refresh(successor).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.renew(h).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  const another = f.login().refreshHandle;
+  f.advance(30 * 86400000); f.state('HEALTHY');
+  const pending = f.renew(another).refreshHandle;
+  f.advance(150 * 86400000); f.state('HEALTHY');
+  assert.strictEqual(f.refresh(pending).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.refresh(another).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+});
+
+graphSessionCheck('GD01 logout with either pending credential revokes both even during outage', f => {
+  for (const useSuccessor of [false, true]) {
+    const h = f.login().refreshHandle, other = f.login();
+    f.advance(30 * 86400000); f.state('HEALTHY');
+    const access = f.refresh(h).adminSession;
+    const successor = f.renew(h).refreshHandle;
+    f.state('LOCAL_SERVER_DOWN');
+    assert.strictEqual(f.logout(useSuccessor ? successor : h).status, 'SIGNED_OUT');
+    f.state('HEALTHY');
+    assert.strictEqual(f.refresh(h).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+    assert.strictEqual(f.refresh(successor).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+    assert.strictEqual(f.admin(access).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+    assert.strictEqual(f.refresh(other.refreshHandle).ok, true);
+    f.logout(other.refreshHandle);
+  }
+});
+
+graphSessionCheck('GD01 all 32 pending rotations fit property budget and old v1 registry migrates safely', f => {
+  const a = f.login();
+  const r = f.registry();
+  r.v = 1;
+  r.sessions = r.sessions.map(({id,digest,createdAt}) => ({id,digest,createdAt}));
+  scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1 = JSON.stringify(r);
+  f.advance(30 * 86400000); f.state('HEALTHY');
+  assert.strictEqual(f.renew(a.refreshHandle).renewed, true);
+  assert.strictEqual(f.registry().v, 2);
+  const registry = f.registry();
+  while (registry.sessions.length < 32) registry.sessions.push({...registry.sessions[0],
+    id: crypto.randomUUID(), digest: crypto.randomBytes(32).toString('hex')});
+  ctx.graphAdminWriteRegistry_(registry);
+  assert.ok(scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1.length < 8000);
+  assert.strictEqual(f.login().error, 'ADMIN_GRAPH_SESSION_LIMIT');
 });
 
 console.log('\n----------------------------------------');

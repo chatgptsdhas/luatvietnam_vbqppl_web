@@ -19,6 +19,7 @@ import _planner_backend as backend
 ORIGIN = "https://fixture.example"
 HANDLE = "gr1." + "a" * 64
 ACCESS = "fixture." + "b" * 64
+SUCCESSOR = "gr1." + "c" * 64
 ENV = {"ADMIN_GRAPH_SESSION_ENABLED": "true", "ADMIN_GRAPH_SESSION_ORIGIN": ORIGIN,
        "BACKEND_ALLOWED_ORIGINS": ORIGIN,
        "APPS_SCRIPT_WEBAPP_URL": "https://script.google.com/macros/s/fixture/exec",
@@ -32,6 +33,7 @@ class CookieTests(unittest.TestCase):
         self.client.call.side_effect = self.dispatch
         self.healthy = True
         self.revoked = False
+        self.due = False
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), webapp.handler)
         thread = threading.Thread(target=self.http.serve_forever, daemon=True)
         thread.start()
@@ -52,7 +54,17 @@ class CookieTests(unittest.TestCase):
                 return {"ok": False, "error": "ADMIN_GRAPH_REAUTH_REQUIRED"}
             if not self.healthy:
                 return {"ok": False, "error": "ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE"}
-            return {"ok": True, "adminSession": ACCESS}
+            return {"ok": True, "adminSession": ACCESS, "renewalDue": self.due}
+        if action == "renew_admin_graph_session":
+            self.assertEqual(payload, {"refresh_handle": HANDLE})
+            if self.revoked:
+                return {"ok": False, "error": "ADMIN_GRAPH_REAUTH_REQUIRED"}
+            if not self.healthy:
+                return {"ok": False, "error": "ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE"}
+            if not self.due:
+                return {"ok": True, "renewed": False}
+            return {"ok": True, "renewed": True, "refreshHandle": SUCCESSOR,
+                    "cookieMaxAge": cookie.COOKIE_MAX_AGE - 5}
         if action == "logout_admin_graph_session":
             self.assertEqual(payload, {"refresh_handle": HANDLE})
             self.revoked = True
@@ -76,6 +88,7 @@ class CookieTests(unittest.TestCase):
         self.assertEqual(result.headers["Cache-Control"], "no-store")
         self.assertNotIn(HANDLE, result.text)
         self.assertNotIn(ACCESS, result.text)
+        self.assertNotIn(SUCCESSOR, result.text)
         return result
 
     def test_login_restore_write_logout_no_browser_credentials(self):
@@ -159,6 +172,33 @@ class CookieTests(unittest.TestCase):
         self.assertEqual(unknown.status_code, 503)
         self.assertNotIn("Set-Cookie", unknown.headers)
 
+    def test_renew_is_explicit_bounded_and_never_leaks_successor(self):
+        self.due = True
+        status = self.post("admin_session_status", handle=HANDLE)
+        self.assertIs(status.json()["renewalDue"], True)
+        self.assertNotIn("Set-Cookie", status.headers)
+        for _ in range(2):
+            renewed = self.post("admin_renew", handle=HANDLE)
+            self.assertEqual(renewed.json()["status"], "ACTIVE")
+            self.assertIs(renewed.json()["renewed"], True)
+            self.assertIn(cookie.COOKIE_NAME + "=" + SUCCESSOR, renewed.headers["Set-Cookie"])
+            self.assertIn("Max-Age=" + str(cookie.COOKIE_MAX_AGE - 5), renewed.headers["Set-Cookie"])
+        self.due = False
+        self.assertNotIn("Set-Cookie", self.post("admin_renew", handle=HANDLE).headers)
+        self.healthy = False
+        self.assertNotIn("Set-Cookie", self.post("admin_renew", handle=HANDLE).headers)
+        self.assertEqual(self.post("admin_renew", handle=HANDLE, headers={"Origin": "https://evil.example"}).status_code, 403)
+        self.assertEqual(self.post("admin_renew", handle=HANDLE, payload={"refresh_handle": SUCCESSOR}).status_code, 400)
+
+    def test_renew_rejects_invalid_backend_lifetime_or_same_handle(self):
+        self.client.call.side_effect = None
+        for handle, age in [(SUCCESSOR, True), (SUCCESSOR, 0), (SUCCESSOR, cookie.COOKIE_MAX_AGE + 1),
+                            (HANDLE, cookie.COOKIE_MAX_AGE), ("invalid", 30)]:
+            self.client.call.return_value = {"ok": True, "renewed": True, "refreshHandle": handle, "cookieMaxAge": age}
+            result = self.post("admin_renew", handle=HANDLE)
+            self.assertEqual(result.status_code, 503)
+            self.assertNotIn("Set-Cookie", result.headers)
+
     def test_no_cookie_endpoint_when_flag_disabled(self):
         with patch.dict(os.environ, {"ADMIN_GRAPH_SESSION_ENABLED": "false"}):
             self.assertEqual(self.post("admin_login", payload={"password": "fixture"}).status_code, 503)
@@ -168,7 +208,7 @@ class CookieTests(unittest.TestCase):
 class TransportTests(unittest.TestCase):
     @patch.dict(os.environ, ENV, clear=False)
     def test_mutation_and_new_auth_never_retry_post_or_follow_307(self):
-        for action in ("transfer_record", "start_admin_graph_session", "refresh_admin_graph_session", "logout_admin_graph_session"):
+        for action in ("transfer_record", "start_admin_graph_session", "refresh_admin_graph_session", "renew_admin_graph_session", "logout_admin_graph_session"):
             for response in (requests.Timeout(), Mock(status_code=307, headers={"Location": "https://script.googleusercontent.com/fixture"})):
                 with self.subTest(action=action):
                     http = Mock()

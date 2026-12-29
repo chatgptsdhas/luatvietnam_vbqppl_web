@@ -18,10 +18,12 @@ function makeBrowser() {
         return nodes.get(id);
     };
     let next = {ok: true, status: 'SIGNED_OUT'};
+    let sequence = [];
+    const lockCalls = [];
     let failures = 0;
     const context = vm.createContext({
         Set, Promise, JSON, Error, console,
-        navigator: {locks: {request: (_name, _options, send) => send()}},
+        navigator: {locks: {request: (name, options, send) => {lockCalls.push([name, options.mode]); return send();}}},
         currentTab: 'all',
         sessionStorage: {removeItem: key => removed.push(key), getItem() {throw Error('Credential read');}, setItem() {throw Error('Credential write');}},
         localStorage: {removeItem: key => removed.push(key), getItem() {throw Error('Credential read');}, setItem() {throw Error('Credential write');}},
@@ -32,14 +34,15 @@ function makeBrowser() {
         fetch: async (url, options) => {
             requests.push({url, options, body: JSON.parse(options.body)});
             if (failures > 0) { failures--; throw Error('fixture transport'); }
-            const result = next;
+            const result = sequence.length ? sequence.shift() : next;
+            if (result instanceof Error) throw result;
             return {ok: result.ok, status: result.ok ? 200 : 503,
                 headers: {get: () => 'application/json'}, json: async () => result};
         }
     });
     vm.runInContext(html.slice(start, end) + html.slice(uiStart, uiEnd), context);
-    return {ctx: context, requests, removed, notices, tabs, node,
-        respond(value) {next = value;}, fail(count) {failures = count;}};
+    return {ctx: context, requests, removed, notices, tabs, node, lockCalls,
+        respond(value) {next = value;}, sequence(values) {sequence = values;}, fail(count) {failures = count;}};
 }
 
 (async () => {
@@ -99,5 +102,20 @@ function makeBrowser() {
     const response = await b.ctx.fetchWebApp('/api/webapp', {body: JSON.stringify({action: 'update_record'})});
     assert.equal((await response.json()).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
     assert.equal(b.requests.length, k + 1);
+    b = makeBrowser();
+    b.sequence([{ok:true,status:'ACTIVE',renewalDue:true}, {ok:true,status:'ACTIVE',renewed:true},
+                {ok:true,status:'ACTIVE',renewalDue:false}]);
+    await b.ctx.refreshAdminUiStatus();
+    assert.equal(b.ctx.isAdminLoggedIn(), true);
+    assert.deepEqual(b.requests.map(x=>x.body.action), ['admin_session_status','admin_renew','admin_session_status']);
+    assert.deepEqual(b.lockCalls, [['has-vbqppl-admin-cookie-v1','exclusive']]);
+    b.sequence([{ok:true,status:'ACTIVE',renewalDue:true}, new Error('lost response')]);
+    await b.ctx.refreshAdminUiStatus();
+    assert.equal(b.ctx.isAdminLoggedIn(), false);
+    assert.equal(b.requests.filter(x=>x.body.action==='admin_renew').length, 2);
+    b.sequence([{ok:true,status:'ACTIVE',renewalDue:true}, {ok:true,status:'ACTIVE',renewed:true},
+                {ok:true,status:'ACTIVE',renewalDue:false}]);
+    await b.ctx.refreshAdminUiStatus();
+    assert.equal(b.ctx.isAdminLoggedIn(), true);
     console.log('GD01.5 Dashboard cookie state and retry fixtures: PASS');
 })().catch(error => {console.error(error); process.exitCode = 1;});

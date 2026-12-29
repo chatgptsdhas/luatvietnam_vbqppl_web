@@ -267,6 +267,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(process.argv[1], 'utf8');
+const escaping = html.slice(html.indexOf('    function escapeHtml(value) {'),
+                            html.indexOf('    // Treat Sheet, Planner and API content as untrusted data.'));
 const helpers = html.slice(html.indexOf('async function transferRecordToVbqppl('),
                            html.indexOf('async function retryTransferMismatchedRow('));
 const notices = [];
@@ -281,7 +283,7 @@ const ctx = {showToast: (...args) => notices.push(args), document: {getElementBy
              },
              fetch() { throw Error('Transfer must not call the local Planner server.'); }};
 vm.createContext(ctx);
-vm.runInContext(helpers, ctx);
+vm.runInContext(escaping + helpers, ctx);
 async function run() {
     await ctx.transferRow(465, '27/2026/QH16');
     assert.deepEqual(requests, [[ctx.WEBAPP_URL, {token: 'fixture', action: 'transfer_record', payload: {row_number: 465}}]]);

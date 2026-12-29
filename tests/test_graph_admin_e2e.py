@@ -209,7 +209,7 @@ class EndToEndTests(unittest.TestCase):
         self.addCleanup(sys.path.remove, str(ROOT / "api"))
         proxy = importlib.import_module("api.webapp")
         for action in ("report_graph_admin_heartbeat", "get_graph_admin_heartbeat",
-                       "start_admin_graph_session", "refresh_admin_graph_session", "logout_admin_graph_session"):
+                       "start_admin_graph_session", "refresh_admin_graph_session", "renew_admin_graph_session", "logout_admin_graph_session"):
             instance = object.__new__(proxy.handler)
             instance.read_json = Mock(return_value={"action": action, "payload": {},
                                                     "admin_session": "fixture"})

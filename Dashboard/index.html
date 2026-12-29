@@ -3130,7 +3130,7 @@
             }, 1);
             return response.json();
         };
-        if (action === 'admin_login' || action === 'admin_logout') {
+        if (['admin_login', 'admin_logout', 'admin_renew'].includes(action)) {
             // Serialize cookie changes across tabs. Status never sets a cookie.
             if (!navigator.locks || typeof navigator.locks.request !== 'function') {
                 return {ok: false, error: 'ADMIN_BROWSER_UPGRADE_REQUIRED',
@@ -3151,8 +3151,19 @@
         const generation = adminStatusGeneration;
         adminStatusInFlight = (async () => {
             try {
-                const result = await adminAuthRequest('admin_session_status');
+                let result = await adminAuthRequest('admin_session_status');
                 if (generation !== adminStatusGeneration) return adminUiState;
+                if (result.ok === true && result.status === 'ACTIVE' && result.renewalDue === true) {
+                    // Separate, serialized cookie-changing request. A later
+                    // status confirms the installed successor. Lost ACK can
+                    // recover on the next independent poll, not a blind retry.
+                    const renewal = await adminAuthRequest('admin_renew');
+                    if (generation !== adminStatusGeneration) return adminUiState;
+                    if (renewal.ok === true && renewal.status === 'ACTIVE') {
+                        result = await adminAuthRequest('admin_session_status');
+                    } else result = renewal;
+                    if (generation !== adminStatusGeneration) return adminUiState;
+                }
                 if (result.ok === true && result.status === 'ACTIVE') setAdminUiState('ACTIVE');
                 else if (result.ok === true && result.status === 'SIGNED_OUT') setAdminUiState('SIGNED_OUT');
                 else if (result.error === 'ADMIN_GRAPH_REAUTH_REQUIRED') setAdminUiState('REAUTH_REQUIRED');

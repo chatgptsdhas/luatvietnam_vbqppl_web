@@ -16,8 +16,8 @@ from _planner_backend import ADMIN_ACTIONS, ApiProblem, allowed_origins, env_val
 COOKIE_NAME = "__Host-has_vbqppl_admin"
 # Persistent cookie, capped by browsers. Backend validity remains tied to Graph.
 COOKIE_MAX_AGE = 180 * 86400
-BROWSER_AUTH_ACTIONS = {"admin_login", "admin_session_status", "admin_logout"}
-INTERNAL_AUTH_ACTIONS = {"start_admin_graph_session", "refresh_admin_graph_session", "logout_admin_graph_session"}
+BROWSER_AUTH_ACTIONS = {"admin_login", "admin_session_status", "admin_renew", "admin_logout"}
+INTERNAL_AUTH_ACTIONS = {"start_admin_graph_session", "refresh_admin_graph_session", "renew_admin_graph_session", "logout_admin_graph_session"}
 PUBLIC_READ_ACTIONS = {"get_pending_records", "get_irrelevant_records", "get_expired_records",
                        "get_transferred_records", "get_all_records", "get_incoming_documents"}
 
@@ -83,10 +83,10 @@ def read_cookie(headers):
     return values[0]
 
 
-def cookie_header(value=None):
-    if value is not None and not valid_handle(value):
+def cookie_header(value=None, *, max_age=COOKIE_MAX_AGE):
+    if value is not None and (not valid_handle(value) or type(max_age) is not int or not 0 < max_age <= COOKIE_MAX_AGE):
         raise ValueError("Invalid cookie credential")
-    return (f"{COOKIE_NAME}={value or ''}; Path=/; Max-Age={COOKIE_MAX_AGE if value else 0}; "
+    return (f"{COOKIE_NAME}={value or ''}; Path=/; Max-Age={max_age if value else 0}; "
             "Secure; HttpOnly; SameSite=Strict")
 
 
@@ -157,7 +157,7 @@ def cookie_action(client, headers, action, request, payload):
             return auth_failure(None)
         return 200, {"ok": True, "status": "ACTIVE"}, cookie_header(new_handle)
 
-    if action in {"admin_session_status", "admin_logout"} and payload:
+    if action in {"admin_session_status", "admin_renew", "admin_logout"} and payload:
         raise ApiProblem(400, "INVALID_REQUEST", "Payload không hợp lệ.")
     if not handle:
         if action in {"admin_session_status", "admin_logout"}:
@@ -171,6 +171,19 @@ def cookie_action(client, headers, action, request, payload):
         # Never clear the only revocation credential on ambiguous logout.
         return auth_failure(result if result.get("ok") is False else None)
 
+    if action == "admin_renew":
+        result = client.call("renew_admin_graph_session", {"refresh_handle": handle})
+        if result.get("ok") is not True:
+            return auth_failure(result)
+        if result.get("renewed") is False and set(result) <= {"ok", "renewed", "correlationId"}:
+            return 200, {"ok": True, "status": "ACTIVE", "renewed": False}, None
+        successor = result.get("refreshHandle")
+        max_age = result.get("cookieMaxAge")
+        if (result.get("renewed") is not True or not valid_handle(successor) or successor == handle
+                or type(max_age) is not int or not 0 < max_age <= COOKIE_MAX_AGE):
+            return auth_failure(None)
+        return 200, {"ok": True, "status": "ACTIVE", "renewed": True}, cookie_header(successor, max_age=max_age)
+
     refreshed = client.call("refresh_admin_graph_session", {"refresh_handle": handle})
     if refreshed.get("ok") is not True:
         return auth_failure(refreshed)
@@ -178,9 +191,11 @@ def cookie_action(client, headers, action, request, payload):
     if not valid_access(access) or "refreshHandle" in refreshed:
         return auth_failure(None)
     if action in {"admin_session_status", "validate_admin_session"}:
-        # No rolling Set-Cookie on polling. In-flight status cannot resurrect
-        # a cookie after logout. The browser lifetime is an explicit ceiling.
-        return active()
+        # Status can confirm a delivered successor but never changes cookies.
+        due = refreshed.get("renewalDue")
+        if type(due) is not bool:
+            return auth_failure(None)
+        return 200, {"ok": True, "status": "ACTIVE", "renewalDue": due}, None
 
     # Exactly one protected POST, after a fresh server-side access issuance.
     result = client.call(action, payload, admin_session=access)

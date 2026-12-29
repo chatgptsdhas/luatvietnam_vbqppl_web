@@ -168,7 +168,7 @@ class AppsScriptClient:
         response = None
         is_admin_login = action in {"verify_admin", "start_admin_graph_session"}
         credential_or_write = (bool(admin_session) or action in ADMIN_ACTIONS or is_admin_login
-                               or action in {"refresh_admin_graph_session", "logout_admin_graph_session"})
+                               or action in {"refresh_admin_graph_session", "renew_admin_graph_session", "logout_admin_graph_session"})
         request_timeout = WEBAPP_ADMIN_TIMEOUT_SECONDS if is_admin_login else WEBAPP_TIMEOUT_SECONDS
         url = env_value("APPS_SCRIPT_WEBAPP_URL")
         if credential_or_write:
