@@ -1744,7 +1744,14 @@ const INCOMING_ENTITY_LABEL_TO_CODE_ = {
 // riêng (không phải spreadsheet chứa VBQPPL/VBQPPL_Nhap), cấu hình trong WEBAPP_CONFIG
 // (INCOMING_FORM_SPREADSHEET_ID / INCOMING_FORM_SHEET_NAME).
 function apiGetIncomingDocuments_() {
-  const spreadsheetId = WEBAPP_CONFIG.INCOMING_FORM_SPREADSHEET_ID;
+  const props = PropertiesService.getScriptProperties();
+  const staging = props.getProperty('DEPLOYMENT_ENVIRONMENT') === 'staging';
+  const spreadsheetId = staging
+    ? props.getProperty('STAGING_INCOMING_FORM_SPREADSHEET_ID')
+    : WEBAPP_CONFIG.INCOMING_FORM_SPREADSHEET_ID;
+  if (staging && (!spreadsheetId || spreadsheetId === WEBAPP_CONFIG.INCOMING_FORM_SPREADSHEET_ID)) {
+    throw new Error('STAGING_INCOMING_FORM_NOT_CONFIGURED');
+  }
   const sheetName = WEBAPP_CONFIG.INCOMING_FORM_SHEET_NAME;
 
   const formSs = SpreadsheetApp.openById(spreadsheetId);

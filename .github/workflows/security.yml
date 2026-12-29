@@ -68,6 +68,9 @@ jobs:
       - name: Run GD01 Dashboard browser security fixtures
         run: python tests/browser_dashboard_security.py
 
+      - name: Run GD01 real Chromium multi-tab cookie lifecycle fixtures
+        run: python tests/browser_admin_multitab.py
+
       - name: Run P0 Script Property management test (install/audit không lộ secret, không lộ qua doPost)
         run: node tests/test_p0_script_property_management.js
 
