@@ -32,7 +32,8 @@ MAX_REQUEST_BYTES = 256 * 1024
 # must never become browser-reachable, even when an admin session is present.
 SERVICE_ONLY_ACTIONS = {"import_vbqppl_nhap", "update_vbqppl_record", "get_planner_queue_mode",
                         "claim_planner_job", "begin_planner_job", "finish_planner_job",
-                        "claim_planner_restore", "begin_planner_restore_delete", "finish_planner_restore"}
+                        "claim_planner_restore", "begin_planner_restore_delete", "finish_planner_restore",
+                        "report_graph_admin_heartbeat", "get_graph_admin_heartbeat"}
 ADMIN_ACTIONS = {
     "transfer_record",
     "restore_transferred_record",

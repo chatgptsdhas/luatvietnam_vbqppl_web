@@ -1,6 +1,6 @@
 # GD0 / GD01 — Phiên quản trị WebApp theo vòng đời Microsoft Graph
 
-Trạng thái: ứng viên phát triển, GD01.1. **Không merge/deploy production.**
+Trạng thái: ứng viên phát triển, GD01.2a (receiver + transport fixtures). **Không merge/deploy production.**
 Mốc nguồn: `9067090f383d96d5f769f65016212ece39f59d2a` (PR #26). Apps Script v88 và Vercel/Windows cần xác nhận trên máy vận hành; không coi số phiên bản/HTTP health là bằng chứng Graph đang hoạt động.
 
 ## Phạm vi
@@ -31,7 +31,17 @@ File apps_script/GraphAdminPolicy.js mô hình hóa trạng thái Graph và th�
 
 Kiểm thử độc lập: `node tests/test_graph_admin_policy.js`.
 
-## GD01.2 — tích hợp heartbeat (chưa thực hiện)
+## GD01.2 — tích hợp heartbeat
+
+### GD01.2a: receiver và transport (ứng viên, chưa deploy)
+
+- `report_graph_admin_heartbeat` và `get_graph_admin_heartbeat` là action nhóm B; proxy Vercel chặn cả hai. Cờ Apps Script `GRAPH_ADMIN_HEARTBEAT_ENABLED` mặc định false. Chưa thay đổi xác thực admin. Báo cáo có HMAC domain `/graph-admin-heartbeat-v1`, không nằm trong whitelist envelope cho browser. State lưu ở Script Properties, không ghi nội dung report vào debug log.
+- `graph_admin_heartbeat.py` cung cấp hàm ghi epoch nguyên tử và gửi report; không có CLI hoặc tự gọi mạng. Lượt gửi chỉ POST một lần, theo redirect GET HTTPS ContentService đã kiểm tra host, không log thông tin xác thực. Báo cáo trùng idempotent; observation cũ hoặc xung đột bị từ chối; không dùng `changed_at` làm freshness.
+- CI chạy fixture Node và Python. Chỉ gọi bằng dữ liệu giả trên checkout thử; chưa gắn vào Windows monitor/server.
+
+### GD01.2b: nguồn quan sát và tích hợp (chưa thực hiện)
+
+**Điểm chặn trước khi tích hợp:** `get_token_browser.py` hiện có nhánh trả `SESSION_EXPIRED` khi không bắt được token sau silent browser probe, kể cả khi không có bằng chứng rõ ràng Microsoft yêu cầu xác thực lại. Phải phân biệt tình huống không xác minh được với hết phiên thực sự; không để một lần timeout hoặc trang Graph Explorer tải chậm thu hồi phiên quản trị. Cần bảo đảm mọi đường recovery ghi nhận epoch hết phiên trước khi phục hồi và đồng bộ probe/epoch qua lock, kể cả lúc mất kết nối. Không gắn trực tiếp file toast monitor vào heartbeat.
 
 - Thêm service-only action nhận báo cáo. Yêu cầu public token + service token + HMAC với domain riêng, schema allowlist, timestamp, chống replay, ScriptLock và lưu server-side. Vercel từ chối mọi action báo cáo dịch vụ.
 - Publisher chỉ gửi từ probe Graph thực tế (same-process signed probe, startup probe có bằng chứng mới). Không dùng state file "changed_at" của monitor làm heartbeat, không đổi timestamp của startup receipt cũ. Serialize kết quả probe và cập nhật sourceEpoch, giữ bằng chứng hết phiên trước khi recovery; chỉ HEALTHY mới được xác minh mới có thể cập nhật trạng thái khỏe. Không gửi Graph access token. --check-only không đổi trạng thái.

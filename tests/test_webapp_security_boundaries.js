@@ -140,6 +140,9 @@ const ctx = {
 ctx.global = ctx;
 vm.createContext(ctx);
 vm.runInContext(SECURITY_SRC, ctx, { filename: 'Security.js' });
+for (const name of ['GraphAdminPolicy.js', 'GraphAdminHeartbeat.js']) {
+  vm.runInContext(fs.readFileSync(__dirname + '/../apps_script/' + name, 'utf8'), ctx, {filename: name});
+}
 vm.runInContext(WEBAPP_SRC, ctx, { filename: 'WebApp.js' });
 
 // Lưu ý vm: top-level `const` trong script chạy qua runInContext KHÔNG gắn vào object sandbox
@@ -907,6 +910,76 @@ check('ambiguous task identity leaves Sheets untouched and blocks further restor
   assert.strictEqual(display().planner_restore_status, 'review');
   assert.strictEqual(admin('restore_transferred_record', restorePayload()).error, 'RESTORE_NEEDS_REVIEW');
   assert.strictEqual(admin('transfer_record', {row_number: 2}).reason, 'restore_needs_review');
+});
+
+// GD01 shadow heartbeat must not grant admin permission or accept browser credentials.
+function heartbeatRequest(observation, stamp = String(Math.floor(Date.now() / 1000)), path = '/graph-admin-heartbeat-v1') {
+  const body = JSON.stringify(observation);
+  const requestId = crypto.randomUUID();
+  const hash = crypto.createHash('sha256').update(body).digest('hex');
+  const signature = crypto.createHmac('sha256', scriptProps.PLANNER_SYNC_SHARED_SECRET)
+    .update([stamp, requestId, path, hash].join('\n')).digest('hex');
+  return {body, timestamp: stamp, requestId, signature};
+}
+function heartbeatCall(payload, action = 'report_graph_admin_heartbeat', service_token = SERVICE_TOKEN) {
+  return callDoPost({token: PUBLIC_TOKEN, service_token, action, payload});
+}
+function heartbeatState() { return JSON.parse(scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1); }
+
+check('GD01 heartbeat disabled by default, requires independent service token and HMAC', () => {
+  resetSheets(); setupScriptProperties();
+  const observation = {v: 1, sourceEpoch: crypto.randomUUID(), status: 'HEALTHY', observedAt: Date.now() - 500};
+  const signed = heartbeatRequest(observation);
+  assert.strictEqual(heartbeatCall(signed).error, 'GRAPH_ADMIN_HEARTBEAT_DISABLED');
+  scriptProps.GRAPH_ADMIN_HEARTBEAT_ENABLED = 'true';
+  assert.strictEqual(heartbeatCall(signed, 'report_graph_admin_heartbeat', PUBLIC_TOKEN).error, 'SERVICE_TOKEN_INVALID');
+  assert.strictEqual(heartbeatCall({...signed, signature: '0'.repeat(64)}).error, 'GRAPH_ADMIN_SIGNATURE_INVALID');
+  assert.strictEqual(heartbeatCall(heartbeatRequest(observation, undefined, '/planner-queue-job')).error, 'GRAPH_ADMIN_SIGNATURE_INVALID');
+  assert.strictEqual(heartbeatCall({...signed, body: signed.body.replace('HEALTHY', 'SESSION_EXPIRED')}).error, 'GRAPH_ADMIN_SIGNATURE_INVALID');
+  assert.strictEqual(heartbeatCall(heartbeatRequest({...observation, extra: 'not permitted'})).error, 'GRAPH_ADMIN_REPORT_INVALID');
+  assert.strictEqual(heartbeatCall(heartbeatRequest(observation, String(Math.floor(Date.now() / 1000) - 600))).error, 'GRAPH_ADMIN_REPORT_STALE');
+  assert.strictEqual(scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1, undefined);
+  assert.strictEqual(heartbeatCall({}, 'get_graph_admin_heartbeat').status, 'UNINITIALIZED');
+  const success = heartbeatCall(signed);
+  assert.strictEqual(success.ok, true);
+  assert.strictEqual(success.applied, true);
+  assert.strictEqual(success.status, 'HEALTHY');
+  assert.strictEqual(success.adminEpoch, undefined);
+  assert.strictEqual(success.sourceEpoch, undefined);
+  assert.strictEqual(ss.getSheetByName('WEBAPP_DEBUG_LOG'), null);
+  const unauth = callDoPost({token: PUBLIC_TOKEN, action: 'transfer_record', payload: {row_number: 2}});
+  assert.strictEqual(unauth.error, 'ADMIN_SESSION_REQUIRED');
+});
+
+check('GD01 replay is no-op, stale/conflicting observations cannot roll back expiry', () => {
+  resetSheets(); setupScriptProperties();
+  scriptProps.GRAPH_ADMIN_HEARTBEAT_ENABLED = 'true';
+  const now = Date.now() - 10000;
+  const epoch = crypto.randomUUID();
+  const initial = {v: 1, sourceEpoch: epoch, status: 'HEALTHY', observedAt: now};
+  const signed = heartbeatRequest(initial);
+  assert.strictEqual(heartbeatCall(signed).applied, true);
+  const first = heartbeatState();
+  assert.strictEqual(heartbeatCall(signed).applied, false);
+  assert.deepStrictEqual(heartbeatState(), first);
+  assert.strictEqual(heartbeatCall(heartbeatRequest({...initial, status: 'SESSION_EXPIRED'})).error, 'GRAPH_ADMIN_REPORT_OUT_OF_ORDER');
+  const outage = {...initial, status: 'NETWORK_ERROR', observedAt: now + 1000};
+  assert.strictEqual(heartbeatCall(heartbeatRequest(outage)).ok, true);
+  assert.strictEqual(heartbeatState().adminEpoch, first.adminEpoch);
+  const nextEpoch = crypto.randomUUID();
+  const expiry = {...initial, sourceEpoch: nextEpoch, status: 'SESSION_EXPIRED', observedAt: now + 2000};
+  assert.strictEqual(heartbeatCall(heartbeatRequest(expiry)).ok, true);
+  const expired = heartbeatState();
+  assert.notStrictEqual(expired.adminEpoch, first.adminEpoch);
+  assert.strictEqual(expired.expired, true);
+  assert.strictEqual(heartbeatCall(signed).error, 'GRAPH_ADMIN_REPORT_OUT_OF_ORDER');
+  assert.strictEqual(heartbeatCall(heartbeatRequest({...expiry, status: 'HEALTHY', observedAt: now + 3000})).ok, true);
+  assert.strictEqual(heartbeatState().adminEpoch, expired.adminEpoch);
+  assert.strictEqual(heartbeatState().expired, false);
+  assert.strictEqual(ctx.graphAdminSessionDecision_(heartbeatState(), first.adminEpoch, Date.now()), 'REAUTH_REQUIRED');
+  scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1 = 'invalid json';
+  assert.strictEqual(heartbeatCall(heartbeatRequest({...expiry, status: 'HEALTHY', observedAt: now + 4000})).error, 'GRAPH_ADMIN_HEARTBEAT_UNAVAILABLE');
+  assert.strictEqual(scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1, 'invalid json');
 });
 
 console.log('\n----------------------------------------');

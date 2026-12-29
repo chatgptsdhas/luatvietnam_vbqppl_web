@@ -125,6 +125,8 @@ const ACTION_SECURITY_GROUP_ = {
   begin_planner_job: 'B',
   finish_planner_job: 'B',
   get_planner_queue_mode: 'B',
+  report_graph_admin_heartbeat: 'B',
+  get_graph_admin_heartbeat: 'B',
 
   // C. Admin/write actions (từ Dashboard, cần đăng nhập quản trị viên)
   transfer_record: 'C',
@@ -170,7 +172,8 @@ function doPost(e) {
     const isPlannerQueueAction = ['get_planner_queue_mode', 'claim_planner_job', 'begin_planner_job', 'finish_planner_job',
       'claim_planner_restore', 'begin_planner_restore_delete', 'finish_planner_restore'].includes(request.action);
     const isQueuedWriteback = request.action === 'update_vbqppl_record' && (request.payload || {}).planner_job;
-    if (request.action !== 'import_vbqppl_nhap' && !isPlannerQueueAction && !isQueuedWriteback) {
+    const isGraphAdminHeartbeatAction = ['report_graph_admin_heartbeat', 'get_graph_admin_heartbeat'].includes(request.action);
+    if (request.action !== 'import_vbqppl_nhap' && !isPlannerQueueAction && !isQueuedWriteback && !isGraphAdminHeartbeatAction) {
       appendDebugLog_('REQUEST_RECEIVED', {
         payload: request.payload || {}, options: request.options || {}, action: request.action,
         luoc_do_keys: Object.keys(((request.luoc_do_data || {}).quan_he_phap_ly_theo_luoc_do || {})),
@@ -190,6 +193,11 @@ function doPost(e) {
 
     // PHÂN LUỒNG XỬ LÝ API
     switch (request.action) {
+
+      case 'report_graph_admin_heartbeat':
+        return jsonResponse_(apiReportGraphAdminHeartbeat_(request.payload));
+      case 'get_graph_admin_heartbeat':
+        return jsonResponse_(apiGetGraphAdminHeartbeat_());
 
       // Luồng 1: Giữ nguyên logic Import cũ từ file Python
       case 'import_vbqppl_nhap': {

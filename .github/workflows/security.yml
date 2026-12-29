@@ -43,12 +43,17 @@ jobs:
         run: |
           node --check apps_script/WebApp.js
           node --check apps_script/Security.js
+          node --check apps_script/GraphAdminPolicy.js
+          node --check apps_script/GraphAdminHeartbeat.js
 
       - name: Run unit tests (tests/test_*.py)
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Run WebApp security boundary test (token công khai không gọi được service/write/repair)
         run: node tests/test_webapp_security_boundaries.js
+
+      - name: Run GD01 Graph/admin session policy fixtures
+        run: node tests/test_graph_admin_policy.js
 
       - name: Run P0 Script Property management test (install/audit không lộ secret, không lộ qua doPost)
         run: node tests/test_p0_script_property_management.js
