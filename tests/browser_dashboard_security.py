@@ -11,6 +11,9 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 HTML = (ROOT / "Dashboard/index.html").read_text(encoding="utf-8")
 ORIGIN = "https://dashboard.fixture.test"
+CONFIG = json.loads((ROOT / "vercel.json").read_text(encoding="utf-8"))
+CSP = next(header["value"] for route in CONFIG["headers"] for header in route["headers"]
+           if header["key"] == "Content-Security-Policy")
 
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(headless=True)
@@ -21,7 +24,8 @@ with sync_playwright() as playwright:
     def route_request(route):
         url = route.request.url
         if url == ORIGIN + "/":
-            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=HTML)
+            route.fulfill(status=200, content_type="text/html; charset=utf-8", body=HTML,
+                          headers={"Content-Security-Policy": CSP})
         elif url == ORIGIN + "/api/webapp":
             action = (route.request.post_data_json or {}).get("action")
             body = {"ok": True, "status": "SIGNED_OUT"} if action == "admin_session_status" else {"ok": True, "data": []}
@@ -88,9 +92,23 @@ with sync_playwright() as playwright:
                 safeDetail:!!safeDetail,safeOption:!!safeOption,safeIncoming:!!safeIncoming,
                 safeToast:!!safeToast,safeIntro:!!safeIntro,urlPolicy:!!urlPolicy};
     }""")
+    # Attempt harmless unapproved script and event attribute under the actual
+    # enforce-mode CSP. Trusted delegated click handlers above must still work.
+    page.evaluate("""() => {
+        window.__cspViolations = [];
+        document.addEventListener('securitypolicyviolation', e => window.__cspViolations.push(e.effectiveDirective));
+        const s = document.createElement('script');
+        s.textContent = 'window.__gd01Executed++';
+        document.head.appendChild(s);
+        const b = document.createElement('button');
+        b.setAttribute('onclick', 'window.__gd01Executed++');
+        document.body.appendChild(b);
+        b.click();
+    }""")
+    page.wait_for_function("window.__cspViolations.some(x => x.startsWith('script-src'))")
     page.wait_for_timeout(200)
     assert all(result.values()), result
     assert page.evaluate("window.__gd01Executed") == 0
     assert not errors, errors
     browser.close()
-    print("GD01 browser XSS fixtures:", len(result), "checks PASS")
+    print("GD01 browser XSS fixtures:", len(result), "checks PASS; enforced CSP blocked unapproved script/handler")

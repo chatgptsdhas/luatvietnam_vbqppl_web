@@ -5,12 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Hệ thống Duyệt VBQPPL - H.A.S</title>
     <!-- Font Awesome cho Icon -->
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet" integrity="sha512-iecdLmaskl7CVkqkXNQ/ZH/XLlvWZOJyj7Yy7tcenmpD1ypASozpmT/E0iPtmFIB46ZmdtAc9eNBvH0H/ZpiBw==" crossorigin="anonymous" referrerpolicy="no-referrer">
     <!-- Chart.js cho biểu đồ Analytics -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-    <!-- Quill Rich Text Editor -->
-    <link href="https://cdn.quilljs.com/1.3.7/quill.snow.css" rel="stylesheet">
-    <script src="https://cdn.quilljs.com/1.3.7/quill.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+    <!-- GD01: vulnerable rich-text editor is quarantined; sanitized read view remains. -->
     <style>
         :root {
             /* Bộ màu thương hiệu Hanoi Adelaide School (HAS) */
@@ -2290,38 +2288,38 @@
     </div>
     <ul class="sidebar" style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 5px;">
             
-            <li id="tab-intro" onclick="switchTab('intro')" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-intro" data-has-click="h001" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-circle-info"></i> Giới thiệu
             </li>
 
-            <li id="tab-all" onclick="switchTab('all')" class="active" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-all" data-has-click="h002" class="active" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-list"></i> Danh sách tổng hợp
             </li>
-            <li id="tab-incoming" onclick="switchTab('incoming')" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-incoming" data-has-click="h003" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-envelope-open-text"></i> Văn bản đến
             </li>
 
-            <li id="tab-pending" onclick="switchTab('pending')" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-pending" data-has-click="h004" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-clock"></i> Văn bản cần xử lý
             </li>
 
-            <li id="tab-transferred" onclick="switchTab('transferred')" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-transferred" data-has-click="h005" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-paper-plane"></i> Văn bản đã chuyển
             </li>
     
-            <li id="tab-irrelevant" onclick="switchTab('irrelevant')" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-irrelevant" data-has-click="h006" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-ban"></i> Văn bản không liên quan
             </li>
             
-            <li id="tab-expired" onclick="switchTab('expired')" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-expired" data-has-click="h007" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-clock-rotate-left"></i> Văn bản hết hiệu lực
             </li>
 
-            <li id="tab-reports" onclick="switchTab('reports')" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-reports" data-has-click="h008" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-chart-column"></i> Báo cáo công việc
             </li>
 
-            <li id="tab-analytics" onclick="switchTab('analytics')" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
+            <li id="tab-analytics" data-has-click="h009" class="admin-only locked" style="padding: 12px 20px; cursor: pointer; display: flex; align-items: center; gap: 10px; color: #ffffff;">
                 <i class="fa-solid fa-chart-line"></i> Thống kê truy cập
             </li>
 
@@ -2330,7 +2328,7 @@
 
         </ul>
     <div style="margin-top: auto; padding: 20px; border-top: 1px solid rgba(255,255,255,0.05);">
-    <button id="authBtn" onclick="toggleAuth()" style="width: 100%; padding: 10px; background: rgba(255,255,255,0.05); color: #ffffff; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; transition: 0.2s;">
+    <button id="authBtn" data-has-click="h010" style="width: 100%; padding: 10px; background: rgba(255,255,255,0.05); color: #ffffff; border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; transition: 0.2s;">
         <i id="authIcon" class="fa-solid fa-user-lock"></i> 
         <span id="authText">Đăng nhập</span>
     </button>
@@ -2355,10 +2353,10 @@
                 </div>
             </div>
             <div class="header-actions" id="headerActions">
-                <button class="btn-primary" onclick="scrollToNextAction()">
+                <button class="btn-primary" data-has-click="h011">
                     <i class="fa-solid fa-arrow-down"></i> Đi tới văn bản cần xử lý
                 </button>
-                <button class="btn-outline-primary" onclick="loadData()">
+                <button class="btn-outline-primary" data-has-click="h012">
                     <i class="fa-solid fa-arrows-rotate"></i> Làm mới
                 </button>
             </div>
@@ -2402,26 +2400,26 @@
                 <div class="report-filter-toolbar" data-export-exclude>
                     <div class="report-filter-left">
                         <div class="report-filter-control-wrap">
-                            <button type="button" id="reportDateRangeControl" class="report-compact-control report-range-control" onclick="toggleReportDateDropdown()">
+                            <button type="button" id="reportDateRangeControl" class="report-compact-control report-range-control" data-has-click="h013">
                                 <span id="reportDateRangeDisplay">Tất cả thời gian</span>
                                 <i class="fa-regular fa-calendar"></i>
                             </button>
                             <div id="reportDateDropdown" class="report-date-popover">
                                 <label>
                                     Ngày bắt đầu
-                                    <input type="date" id="reportStartDate" onchange="applyReportFilters()">
+                                    <input type="date" id="reportStartDate" data-has-change="h014">
                                 </label>
                                 <label>
                                     Ngày kết thúc
-                                    <input type="date" id="reportEndDate" onchange="applyReportFilters()">
+                                    <input type="date" id="reportEndDate" data-has-change="h014">
                                 </label>
                                 <div class="report-date-popover-actions">
-                                    <button type="button" class="report-clear-btn" onclick="clearReportDateRange()">Xóa ngày</button>
+                                    <button type="button" class="report-clear-btn" data-has-click="h015">Xóa ngày</button>
                                 </div>
                             </div>
                         </div>
                         <div class="report-filter-control-wrap">
-                            <button type="button" id="reportDeptSelectContainer" class="report-compact-control report-dept-control" onclick="toggleReportDeptDropdown()">
+                            <button type="button" id="reportDeptSelectContainer" class="report-compact-control report-dept-control" data-has-click="h016">
                                 <span id="reportSelectedDepts">Tất cả bộ phận</span>
                                 <i class="fa-solid fa-chevron-down"></i>
                             </button>
@@ -2430,7 +2428,7 @@
                             </div>
                         </div>
                         <div class="report-filter-control-wrap">
-                            <button type="button" id="reportPersonSelectContainer" class="report-compact-control report-person-control" onclick="toggleReportPersonDropdown()">
+                            <button type="button" id="reportPersonSelectContainer" class="report-compact-control report-person-control" data-has-click="h017">
                                 <span id="reportSelectedPeople">Tất cả PIC</span>
                                 <i class="fa-solid fa-chevron-down"></i>
                             </button>
@@ -2440,16 +2438,16 @@
                         </div>
                     </div>
                     <div class="report-filter-actions">
-                        <button type="button" class="report-toolbar-btn report-toolbar-btn--settings" onclick="toggleReportCustomizeMode()" id="btnReportSettings">
+                        <button type="button" class="report-toolbar-btn report-toolbar-btn--settings" data-has-click="h018" id="btnReportSettings">
                             <i class="fa-solid fa-sliders"></i> Tùy chỉnh
                         </button>
-                        <button type="button" class="report-toolbar-btn report-toolbar-btn--refresh" onclick="loadReportData()">
+                        <button type="button" class="report-toolbar-btn report-toolbar-btn--refresh" data-has-click="h019">
                             <i class="fa-solid fa-rotate-right"></i> Làm mới báo cáo
                         </button>
-                        <button type="button" class="report-toolbar-btn report-toolbar-btn--png" onclick="exportReportData('png')" id="btnExportPng">
+                        <button type="button" class="report-toolbar-btn report-toolbar-btn--png" data-has-click="h020" id="btnExportPng">
                             <i class="fa-regular fa-image"></i> Xuất PNG
                         </button>
-                        <button type="button" class="report-toolbar-btn report-toolbar-btn--pdf" onclick="exportReportData('pdf')" id="btnExportPdf">
+                        <button type="button" class="report-toolbar-btn report-toolbar-btn--pdf" data-has-click="h021" id="btnExportPdf">
                             <i class="fa-regular fa-file-pdf"></i> Xuất PDF
                         </button>
                     </div>
@@ -2459,16 +2457,16 @@
 
             <div class="report-customize-bar" id="reportCustomizeBar" data-export-exclude>
                 <span class="report-customize-status"><i class="fa-solid fa-up-down-left-right"></i> Đang bật kéo thả bố cục</span>
-                <button type="button" class="report-toolbar-btn report-toolbar-btn--settings" onclick="openReportConfigModal()">
+                <button type="button" class="report-toolbar-btn report-toolbar-btn--settings" data-has-click="h022">
                     <i class="fa-solid fa-list-check"></i> Mở modal Tùy chỉnh
                 </button>
-                <button type="button" class="report-toolbar-btn report-toolbar-btn--refresh" onclick="saveCurrentReportLayoutConfig()">
+                <button type="button" class="report-toolbar-btn report-toolbar-btn--refresh" data-has-click="h023">
                     <i class="fa-regular fa-floppy-disk"></i> Lưu bố cục
                 </button>
-                <button type="button" class="report-toolbar-btn report-toolbar-btn--pdf" onclick="resetReportDashboardConfig()">
+                <button type="button" class="report-toolbar-btn report-toolbar-btn--pdf" data-has-click="h024">
                     <i class="fa-solid fa-rotate-left"></i> Khôi phục mặc định
                 </button>
-                <button type="button" class="report-toolbar-btn" onclick="toggleReportCustomizeMode(false)">
+                <button type="button" class="report-toolbar-btn" data-has-click="h025">
                     <i class="fa-solid fa-xmark"></i> Tắt
                 </button>
             </div>
@@ -2551,8 +2549,8 @@
                         <option value="week">Theo tuần</option>
                         <option value="month">Theo tháng</option>
                     </select>
-                    <button onclick="loadAnalyticsData()"><i class="fa-solid fa-filter"></i> Lọc</button>
-                    <button onclick="analyticsResetFilter()" style="background:#f1f3f4;color:var(--text-main);border:1px solid #d1d5db;">
+                    <button data-has-click="h026"><i class="fa-solid fa-filter"></i> Lọc</button>
+                    <button data-has-click="h027" style="background:#f1f3f4;color:var(--text-main);border:1px solid #d1d5db;">
                         <i class="fa-solid fa-rotate-left"></i> Đặt lại
                     </button>
                 </div>
@@ -2591,87 +2589,13 @@
 
             <!-- THANH ADMIN (chỉ hiện sau khi đăng nhập) -->
             <div id="introAdminBar" style="display:none; text-align:right; flex-shrink:0;">
-                <button class="intro-btn intro-btn-primary" onclick="showIntroEditMode()">
-                    <i class="fa-solid fa-pen-to-square"></i> Chỉnh sửa giới thiệu
-                </button>
+                <span class="intro-field-label">Tạm dừng chỉnh sửa giới thiệu để rà soát bảo mật.</span>
             </div>
 
             <!-- CHẾ ĐỘ XEM -->
             <div id="introViewMode">
                 <div id="introViewContent" class="intro-empty">
                     <i class="fa-solid fa-spinner fa-spin"></i>Đang tải nội dung...
-                </div>
-            </div>
-
-            <!-- CHẾ ĐỘ CHỈNH SỬA (chỉ admin) -->
-            <div id="introEditMode" style="display:none;">
-                <div class="intro-section">
-                    <h3><i class="fa-solid fa-pen-to-square" style="color:var(--has-teal)"></i> Chỉnh sửa nội dung giới thiệu</h3>
-
-                    <!-- Tiêu đề -->
-                    <div style="margin-bottom:16px;">
-                        <div class="intro-field-label">Tiêu đề bài viết</div>
-                        <input type="text" id="introEditTitle" class="intro-field-input" placeholder="Nhập tiêu đề...">
-                    </div>
-
-                    <!-- Hình ảnh -->
-                    <div style="margin-bottom:16px;">
-                        <div class="intro-field-label">Hình ảnh</div>
-                        <div class="intro-img-row" style="margin-bottom:8px;">
-                            <input type="text" id="introEditImageUrl" class="intro-field-input"
-                                placeholder="Dán URL ảnh (https://...)..."
-                                oninput="document.getElementById('introImagePreviewWrap').style.display='none'">
-                            <label for="introImageFilePicker" class="intro-btn intro-btn-secondary" style="cursor:pointer; border:1px solid var(--border-color);" title="Chọn ảnh từ máy để xem trước">
-                                <i class="fa-solid fa-upload"></i> Tải ảnh
-                            </label>
-                            <input type="file" id="introImageFilePicker" accept="image/*" style="display:none" onchange="handleIntroImageFile(this)">
-                            <button class="intro-btn intro-btn-secondary" onclick="previewIntroImage()" title="Xem trước ảnh từ URL">
-                                <i class="fa-solid fa-eye"></i>
-                            </button>
-                        </div>
-                        <div id="introImagePreviewWrap" style="display:none; margin-top:8px;">
-                            <img id="introImagePreview" src="" alt="Xem trước ảnh"
-                                style="max-width:100%; max-height:200px; object-fit:cover; border-radius:8px; border:1px solid var(--border-color); display:block;">
-                            <div id="introImageLocalWarning" style="display:none; margin-top:6px; font-size:12px; color:var(--warning); background:var(--warning-bg); padding:7px 10px; border-radius:5px;">
-                                <i class="fa-solid fa-triangle-exclamation"></i>
-                                Ảnh cục bộ chỉ hiển thị tạm thời trên máy bạn và <strong>không thể lưu</strong> vào hệ thống. Vui lòng tải ảnh lên dịch vụ lưu trữ (Google Drive, Imgur...) rồi dán URL vào ô trên.
-                            </div>
-                        </div>
-                    </div>
-
-                    <!-- Nội dung bài viết (Rich Text Editor) -->
-                    <div style="margin-bottom:16px;">
-                        <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:8px;">
-                            <div class="intro-field-label" style="margin:0;">Nội dung bài viết</div>
-                            <button class="intro-btn intro-btn-secondary" onclick="insertIntroTable()" style="font-size:12px; padding:5px 14px;" title="Chèn bảng 3 cột × 3 hàng vào vị trí con trỏ">
-                                <i class="fa-solid fa-table"></i> Chèn bảng
-                            </button>
-                        </div>
-                        <div id="introEditorContainer" style="border:1px solid var(--border-color); border-radius:6px; overflow:hidden; background:#fff;">
-                            <div id="introQuillEditor"></div>
-                        </div>
-                    </div>
-
-                    <!-- Xem trước nội dung (tự động cập nhật) -->
-                    <div style="margin-bottom:20px;">
-                        <div class="intro-field-label">Xem trước nội dung <span style="font-weight:400;text-transform:none;">(tự động cập nhật)</span></div>
-                        <div id="introPreviewBox" class="intro-preview-box intro-view-body">
-                            <em style="color:#bbb;">Nhập nội dung để xem trước...</em>
-                        </div>
-                    </div>
-
-                    <!-- Nút hành động -->
-                    <div class="intro-btn-row">
-                        <button id="btnSaveIntro" class="intro-btn intro-btn-primary" onclick="saveIntroContent()">
-                            <i class="fa-solid fa-floppy-disk"></i> Lưu
-                        </button>
-                        <button class="intro-btn intro-btn-secondary" onclick="reloadIntroFromServer()">
-                            <i class="fa-solid fa-rotate-right"></i> Tải lại
-                        </button>
-                        <button class="intro-btn intro-btn-secondary" onclick="cancelIntroEdit()">
-                            <i class="fa-solid fa-xmark"></i> Hủy
-                        </button>
-                    </div>
                 </div>
             </div>
 
@@ -2683,7 +2607,7 @@
                 <!-- Hàng 1: Sắp xếp + Số lượng -->
                 <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
                     <i class="fa-solid fa-filter"></i> Sắp xếp danh sách:
-                    <select id="sortSelect" onchange="applySort()" style="padding: 4px 8px; border: 1px solid var(--border-color); border-radius: 4px; outline: none; color: var(--has-navy); font-size: 13px; font-weight: 500; cursor: pointer;">
+                    <select id="sortSelect" data-has-change="h028" style="padding: 4px 8px; border: 1px solid var(--border-color); border-radius: 4px; outline: none; color: var(--has-navy); font-size: 13px; font-weight: 500; cursor: pointer;">
                         <option value="row_desc">Dòng (Mới nhất trước)</option>
                         <option value="row_asc">Dòng (Cũ nhất trước)</option>
                         <option value="priority">Mức độ ưu tiên xử lý</option>
@@ -2697,15 +2621,15 @@
                         <span style="background: #1a73e8; color: white; padding: 6px 12px; font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
                             <i class="fa-solid fa-magnifying-glass"></i>
                         </span>
-                        <input type="text" id="searchInput" oninput="applyFilters()" onkeydown="if(event.key==='Enter')applyFilters()" placeholder="Nhập từ khóa, số hiệu hoặc tên văn bản..." style="border: none; padding: 6px 12px; outline: none; flex: 1; min-width: 0; font-size: 13px; font-family: inherit; color: var(--text-main);">
+                        <input type="text" id="searchInput" data-has-input="h029" data-has-keydown="h030" placeholder="Nhập từ khóa, số hiệu hoặc tên văn bản..." style="border: none; padding: 6px 12px; outline: none; flex: 1; min-width: 0; font-size: 13px; font-family: inherit; color: var(--text-main);">
                     </div>
-                    <button onclick="applyFilters()" style="padding:6px 16px; background:#1a73e8; color:white; border:none; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; white-space:nowrap; display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    <button data-has-click="h031" style="padding:6px 16px; background:#1a73e8; color:white; border:none; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; white-space:nowrap; display:flex; align-items:center; gap:6px; flex-shrink:0;">
                         <i class="fa-solid fa-magnifying-glass"></i> Tìm kiếm
                     </button>
-                    <button id="btnAdvancedToggle" onclick="toggleAdvancedSearch()" style="padding:6px 14px; background:white; color:var(--has-navy); border:1px solid var(--border-color); border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; white-space:nowrap; display:flex; align-items:center; gap:6px; flex-shrink:0;">
+                    <button id="btnAdvancedToggle" data-has-click="h032" style="padding:6px 14px; background:white; color:var(--has-navy); border:1px solid var(--border-color); border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; white-space:nowrap; display:flex; align-items:center; gap:6px; flex-shrink:0;">
                         <i class="fa-solid fa-sliders"></i> Tìm kiếm nâng cao
                     </button>
-                    <button id="btnExtendedSearch" onclick="openExtendedSearch()" title="Tìm kiếm trên Google" style="display:none; border:none; background:#f1f3f4; color:#1a73e8; padding:6px 12px; font-size:12px; font-weight:600; cursor:pointer; white-space:nowrap; font-family:inherit; border-radius:6px; flex-shrink:0;">
+                    <button id="btnExtendedSearch" data-has-click="h033" title="Tìm kiếm trên Google" style="display:none; border:none; background:#f1f3f4; color:#1a73e8; padding:6px 12px; font-size:12px; font-weight:600; cursor:pointer; white-space:nowrap; font-family:inherit; border-radius:6px; flex-shrink:0;">
                         <i class="fa-brands fa-google"></i> Tìm kiếm mở rộng
                     </button>
                 </div>
@@ -2717,53 +2641,53 @@
                     <span style="font-size: 13px; font-weight: 700; color: var(--has-navy); display: flex; align-items: center; gap: 6px;">
                         <i class="fa-solid fa-sliders"></i> Tìm kiếm nâng cao
                     </span>
-                    <button onclick="toggleAdvancedSearch()" style="padding:3px 12px; background:white; color:var(--has-navy); border:1px solid var(--border-color); border-radius:6px; font-size:12px; font-weight:600; cursor:pointer; font-family:inherit; display:flex; align-items:center; gap:5px;">
+                    <button data-has-click="h032" style="padding:3px 12px; background:white; color:var(--has-navy); border:1px solid var(--border-color); border-radius:6px; font-size:12px; font-weight:600; cursor:pointer; font-family:inherit; display:flex; align-items:center; gap:5px;">
                         <i class="fa-solid fa-chevron-up"></i> Thu gọn
                     </button>
                 </div>
                 <!-- Grid 2 hàng, 3 cột -->
                 <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-                    <select id="filterLinhVuc" onchange="handleLinkedFilters('linhvuc')" class="filter-select">
+                    <select id="filterLinhVuc" data-has-change="h034" class="filter-select">
                         <option value="">-- Tất cả Lĩnh vực --</option>
                     </select>
-                    <select id="filterChuDe" onchange="handleLinkedFilters('chude')" class="filter-select">
+                    <select id="filterChuDe" data-has-change="h035" class="filter-select">
                         <option value="">-- Tất cả Chủ đề --</option>
                     </select>
-                    <select id="filterMuc" onchange="handleLinkedFilters('muc')" class="filter-select">
+                    <select id="filterMuc" data-has-change="h036" class="filter-select">
                         <option value="">-- Tất cả Mục --</option>
                     </select>
-                    <select id="filterBoPhan" onchange="applyFilters()" class="filter-select">
+                    <select id="filterBoPhan" data-has-change="h037" class="filter-select">
                         <option value="">-- Tất cả Bộ phận Chủ trì --</option>
                     </select>
-                    <select id="filterMucDo" onchange="applyFilters()" class="filter-select">
+                    <select id="filterMucDo" data-has-change="h037" class="filter-select">
                         <option value="">-- Tất cả Mức độ --</option>
                     </select>
-                    <select id="filterLoaiVB" onchange="applyFilters()" class="filter-select">
+                    <select id="filterLoaiVB" data-has-change="h037" class="filter-select">
                         <option value="">-- Tất cả Loại VB --</option>
                     </select>
                 </div>
                 <!-- Footer: bộ lọc ngày bên trái, nút action bên phải -->
                 <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px solid #c5d9fb;">
                     <div style="position: relative; flex-shrink: 0;">
-                        <button type="button" id="vbqpplDateRangeControl" onclick="toggleVbqpplDateDropdown()"
+                        <button type="button" id="vbqpplDateRangeControl" data-has-click="h038"
                             style="display:flex; align-items:center; gap:6px; padding:6px 12px; background:white; border:1px solid #c5d9fb; border-radius:4px; font-size:13px; cursor:pointer; font-family:inherit; white-space:nowrap; color:var(--text-main);">
                             <i class="fa-regular fa-calendar"></i>
                             <span id="vbqpplDateRangeDisplay">Tất cả thời gian</span>
                             <i class="fa-solid fa-chevron-down" style="font-size:10px; color:#5f6368;"></i>
                         </button>
                         <div id="vbqpplDateDropdown" class="report-date-popover">
-                            <label>Ngày bắt đầu<input type="date" id="vbqpplDateStart" onchange="updateVbqpplDateDisplay(); applyFilters();"></label>
-                            <label>Ngày kết thúc<input type="date" id="vbqpplDateEnd" onchange="updateVbqpplDateDisplay(); applyFilters();"></label>
+                            <label>Ngày bắt đầu<input type="date" id="vbqpplDateStart" data-has-change="h039"></label>
+                            <label>Ngày kết thúc<input type="date" id="vbqpplDateEnd" data-has-change="h039"></label>
                             <div class="report-date-popover-actions">
-                                <button type="button" class="report-clear-btn" onclick="clearVbqpplDateRange()">Xóa ngày</button>
+                                <button type="button" class="report-clear-btn" data-has-click="h040">Xóa ngày</button>
                             </div>
                         </div>
                     </div>
                     <div style="display: flex; gap: 8px; flex-shrink: 0;">
-                        <button onclick="clearAdvancedFilters()" style="padding:6px 14px; background:white; color:#d32f2f; border:1px solid #d32f2f; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; display:flex; align-items:center; gap:5px;">
+                        <button data-has-click="h041" style="padding:6px 14px; background:white; color:#d32f2f; border:1px solid #d32f2f; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; display:flex; align-items:center; gap:5px;">
                             <i class="fa-solid fa-xmark"></i> Xóa dữ liệu tìm kiếm
                         </button>
-                        <button onclick="applyFilters()" style="padding:6px 16px; background:#1a73e8; color:white; border:none; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; display:flex; align-items:center; gap:5px;">
+                        <button data-has-click="h031" style="padding:6px 16px; background:#1a73e8; color:white; border:none; border-radius:6px; font-size:13px; font-weight:600; cursor:pointer; font-family:inherit; display:flex; align-items:center; gap:5px;">
                             <i class="fa-solid fa-magnifying-glass"></i> Tìm kiếm
                         </button>
                     </div>
@@ -2773,17 +2697,17 @@
                 <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 10px;">
                     <!-- Bộ lọc khoảng thời gian -->
                     <div style="position: relative; flex-shrink: 0;">
-                        <button type="button" id="incomingDateRangeControl" onclick="toggleIncomingDateDropdown()"
+                        <button type="button" id="incomingDateRangeControl" data-has-click="h042"
                             style="display:flex; align-items:center; gap:6px; padding:6px 12px; background:white; border:1px solid #ccc; border-radius:4px; font-size:13px; cursor:pointer; font-family:inherit; white-space:nowrap; color:var(--text-main);">
                             <i class="fa-regular fa-calendar"></i>
                             <span id="incomingDateRangeDisplay">Tất cả thời gian</span>
                             <i class="fa-solid fa-chevron-down" style="font-size:10px; color:#5f6368;"></i>
                         </button>
                         <div id="incomingDateDropdown" class="report-date-popover">
-                            <label>Ngày bắt đầu<input type="date" id="incomingDateStart" onchange="updateIncomingDateDisplay(); applyIncomingFilters();"></label>
-                            <label>Ngày kết thúc<input type="date" id="incomingDateEnd" onchange="updateIncomingDateDisplay(); applyIncomingFilters();"></label>
+                            <label>Ngày bắt đầu<input type="date" id="incomingDateStart" data-has-change="h043"></label>
+                            <label>Ngày kết thúc<input type="date" id="incomingDateEnd" data-has-change="h043"></label>
                             <div class="report-date-popover-actions">
-                                <button type="button" class="report-clear-btn" onclick="clearIncomingDateRange()">Xóa ngày</button>
+                                <button type="button" class="report-clear-btn" data-has-click="h044">Xóa ngày</button>
                             </div>
                         </div>
                     </div>
@@ -2791,23 +2715,23 @@
                     <div style="background: white; border: 1px solid #ccc; border-radius: 4px; padding: 6px 12px; font-size: 13px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; flex: 1; min-width: 0;">
                         <span style="font-size: 12px; color: #5f6368; font-weight: 600; white-space: nowrap;">Đơn vị pháp nhân:</span>
                         <label style="display:flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap;">
-                            <input type="checkbox" class="filter-donvi-check" value="COMPANY_HAS" onchange="applyIncomingFilters()">
+                            <input type="checkbox" class="filter-donvi-check" value="COMPANY_HAS" data-has-change="h045">
                             Công ty
                         </label>
                         <label style="display:flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap;">
-                            <input type="checkbox" class="filter-donvi-check" value="PRIMARY_HAS" onchange="applyIncomingFilters()">
+                            <input type="checkbox" class="filter-donvi-check" value="PRIMARY_HAS" data-has-change="h045">
                             Trường Tiểu học H.A.S
                         </label>
                         <label style="display:flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap;">
-                            <input type="checkbox" class="filter-donvi-check" value="THCS_HAS" onchange="applyIncomingFilters()">
+                            <input type="checkbox" class="filter-donvi-check" value="THCS_HAS" data-has-change="h045">
                             Trường THCS H.A.S
                         </label>
                         <label style="display:flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap;">
-                            <input type="checkbox" class="filter-donvi-check" value="THPT_HAS" onchange="applyIncomingFilters()">
+                            <input type="checkbox" class="filter-donvi-check" value="THPT_HAS" data-has-change="h045">
                             Trường THPT H.A.S
                         </label>
                         <label style="display:flex; align-items:center; gap:5px; cursor:pointer; white-space:nowrap;">
-                            <input type="checkbox" class="filter-donvi-check" value="PRIMARY_THCS_HANOI_ADELAIDE" onchange="applyIncomingFilters()">
+                            <input type="checkbox" class="filter-donvi-check" value="PRIMARY_THCS_HANOI_ADELAIDE" data-has-change="h045">
                             Trường TH&amp;THCS HAS
                         </label>
                     </div>
@@ -2829,7 +2753,7 @@
                 <table id="dataTable" style="display: none;">
                     <thead>
                         <tr>
-                            <th class="col-checkbox"><input type="checkbox" id="selectAllCheckbox" onchange="toggleSelectAll()" title="Chọn/bỏ chọn tất cả dòng đang hiển thị"></th>
+                            <th class="col-checkbox"><input type="checkbox" id="selectAllCheckbox" data-has-change="h046" title="Chọn/bỏ chọn tất cả dòng đang hiển thị"></th>
                             <th width="15%" style="text-align: center;">Số hiệu</th>
                             <th width="15%" style="text-align: center;">Loại văn bản</th>
                             <th width="55%" style="text-align: center;">Tên văn bản</th>
@@ -2856,7 +2780,7 @@
     <div class="modal-content">
         <div class="modal-header">
             <h2 id="modalTitle">Chỉnh sửa thông tin</h2>
-            <button class="close-btn" onclick="closeModal('editModal')"><i class="fa-solid fa-xmark"></i></button>
+            <button class="close-btn" data-has-click="h047"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="modal-body">
             <input type="hidden" id="editRowNumber">
@@ -2864,7 +2788,7 @@
         <!-- CỘT LĨNH VỰC -->
         <div class="form-group" style="margin-bottom: 15px;">
             <label style="font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 6px; display: block;">Lĩnh vực <span style="color: red;">*</span></label>
-            <select id="editLinhVuc" onchange="xuLyDoiLinhVuc()" style="width: 100%; padding: 10px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box; font-family: inherit;">
+            <select id="editLinhVuc" data-has-change="h048" style="width: 100%; padding: 10px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box; font-family: inherit;">
                 <option value="">-- Chọn lĩnh vực --</option>
             </select>
         </div>
@@ -2873,7 +2797,7 @@
             <!-- CỘT CHỦ ĐỀ -->
             <div class="form-group" style="flex: 1;">
                 <label style="font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 6px; display: block;">Chủ đề</label>
-                <select id="editChuDe" onchange="xuLyDoiChuDe()" style="width: 100%; padding: 10px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box; font-family: inherit;">
+                <select id="editChuDe" data-has-change="h049" style="width: 100%; padding: 10px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box; font-family: inherit;">
                     <option value="">-- Chọn chủ đề --</option>
                 </select>
             </div>
@@ -2881,7 +2805,7 @@
             <!-- CỘT MỤC -->
             <div class="form-group" style="flex: 1;">
                 <label style="font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 6px; display: block;">Mục</label>
-                <select id="editMuc" onchange="xuLyDoiMuc()" style="width: 100%; padding: 10px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box; font-family: inherit;">
+                <select id="editMuc" data-has-change="h050" style="width: 100%; padding: 10px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box; font-family: inherit;">
                     <option value="">-- Chọn mục --</option>
                 </select>
             </div>
@@ -2900,7 +2824,7 @@
                     <label style="font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 6px; display: block;">Bộ phận chủ trì <span style="color: red;">*</span></label>
                     <input type="hidden" id="editBoPhan" value="">
                     <!-- 2. Khung hiển thị các nhãn màu -->
-                    <div id="multiSelectContainer" class="multi-select-container" onclick="toggleBoPhanDropdown()">
+                    <div id="multiSelectContainer" class="multi-select-container" data-has-click="h051">
                         <div id="selectedBadges" class="selected-badges">
                             <span class="placeholder">-- Chọn bộ phận --</span>
                         </div>
@@ -2908,20 +2832,20 @@
                         <i class="fa-solid fa-chevron-down dropdown-icon" style="position: absolute; right: 10px; color: #a0aec0;"></i>
                     </div>
                     <div id="boPhanDropdown" class="bo-phan-dropdown" style="display: none;">
-                        <div class="bo-phan-option" onclick="toggleBoPhan('HO')">HO</div>
-                        <div class="bo-phan-option" onclick="toggleBoPhan('HR')">HR</div>
-                        <div class="bo-phan-option" onclick="toggleBoPhan('FAD')">FAD</div>
-                        <div class="bo-phan-option" onclick="toggleBoPhan('ITD')">ITD</div>
-                        <div class="bo-phan-option" onclick="toggleBoPhan('SOD')">SOD</div>
-                        <div class="bo-phan-option" onclick="toggleBoPhan('EDU')">EDU</div>
-                        <div class="bo-phan-option" onclick="toggleBoPhan('CREM')">CREM</div>
+                        <div class="bo-phan-option" data-has-click="h052">HO</div>
+                        <div class="bo-phan-option" data-has-click="h053">HR</div>
+                        <div class="bo-phan-option" data-has-click="h054">FAD</div>
+                        <div class="bo-phan-option" data-has-click="h055">ITD</div>
+                        <div class="bo-phan-option" data-has-click="h056">SOD</div>
+                        <div class="bo-phan-option" data-has-click="h057">EDU</div>
+                        <div class="bo-phan-option" data-has-click="h058">CREM</div>
                     </div>
                 </div>
             </div>
         </div>
         <div class="modal-footer">
-            <button onclick="closeModal('editModal')" class="btn-outline-primary">Hủy bỏ</button>
-            <button class="btn-primary" onclick="saveEdit()" id="btnSaveEdit">
+            <button data-has-click="h047" class="btn-outline-primary">Hủy bỏ</button>
+            <button class="btn-primary" data-has-click="h059" id="btnSaveEdit">
                 <i class="fa-solid fa-floppy-disk"></i> Cập nhật
             </button>
         </div>
@@ -2935,8 +2859,8 @@
         <h2>Chào mừng quay trở lại!</h2>
         <p>Hệ thống hiện đang có <span id="popupPendingCount" class="highlight-count">0</span> văn bản đang chờ bạn kiểm tra và xử lý.</p>
         <div class="modal-actions">
-            <button onclick="closeModal('welcomeModal')" class="btn-cancel">Hủy</button>
-            <button onclick="actionFromPopup()" class="btn-primary">Đi tới văn bản cần xử lý</button>
+            <button data-has-click="h060" class="btn-cancel">Hủy</button>
+            <button data-has-click="h061" class="btn-primary">Đi tới văn bản cần xử lý</button>
         </div>
     </div>
 </div>
@@ -2951,7 +2875,7 @@
         <p id="confirmMessage" style="color: var(--text-muted); margin: 0 0 24px 0; line-height: 1.5;"></p>
         <div id="confirmExtraOptions" style="display: none; text-align: left; margin: -8px 0 20px 0;"></div>
         <div class="modal-actions">
-            <button class="btn-cancel" onclick="closeModal('confirmModal')">Hủy</button>
+            <button class="btn-cancel" data-has-click="h062">Hủy</button>
             <button class="btn-primary" style="background: var(--danger); border: none;" id="btnConfirmAction">
                 Đồng ý bỏ qua
             </button>
@@ -2963,13 +2887,13 @@
         <div class="modal-content">
             <div class="modal-header">
                 <h3 id="detailTitle">Chi tiết văn bản</h3>
-                <button class="close-btn" onclick="closeModal('detailModal')">&times;</button>
+                <button class="close-btn" data-has-click="h063">&times;</button>
             </div>
             <div class="modal-body" id="detailBody" style="line-height: 1.6; font-size: 14px;">
                 <!-- Nội dung chi tiết sẽ được Javascript đổ vào đây -->
             </div>
             <div class="modal-footer">
-                <button class="btn-cancel" onclick="closeModal('detailModal')">Đóng</button>
+                <button class="btn-cancel" data-has-click="h063">Đóng</button>
             </div>
         </div>
     </div>
@@ -2977,7 +2901,7 @@
     <div class="modal-content">
         <div class="modal-header">
             <h2>Tùy chỉnh dashboard báo cáo</h2>
-            <button class="close-btn" onclick="closeModal('reportConfigModal')"><i class="fa-solid fa-xmark"></i></button>
+            <button class="close-btn" data-has-click="h064"><i class="fa-solid fa-xmark"></i></button>
         </div>
         <div class="modal-body">
             <div class="report-config-grid">
@@ -3004,9 +2928,9 @@
             </div>
         </div>
         <div class="modal-footer">
-            <button class="btn-cancel" onclick="resetReportDashboardConfig()">Khôi phục mặc định</button>
-            <button class="btn-cancel" onclick="closeModal('reportConfigModal')">Hủy</button>
-            <button class="btn-primary" onclick="saveReportDashboardConfig()">Lưu tùy chỉnh</button>
+            <button class="btn-cancel" data-has-click="h024">Khôi phục mặc định</button>
+            <button class="btn-cancel" data-has-click="h064">Hủy</button>
+            <button class="btn-primary" data-has-click="h065">Lưu tùy chỉnh</button>
         </div>
     </div>
 </div>
@@ -4734,7 +4658,7 @@
             const selected = reportSelectedDepts.includes(bp);
             const encodedValue = escapeHtml(bp);
             dropdown.innerHTML += `
-                <div class="bo-phan-option report-dept-option ${selected ? 'selected' : ''}" data-value="${encodedValue}" onclick="toggleReportDept(this.dataset.value)">
+                <div class="bo-phan-option report-dept-option ${selected ? 'selected' : ''}" data-value="${encodedValue}" data-has-click="h066">
                     <span class="report-dept-check">${selected ? '<i class="fa-solid fa-check"></i>' : ''}</span>
                     <span>${escapeHtml(bp)}</span>
                 </div>
@@ -4770,7 +4694,7 @@
             const selected = reportSelectedPeople.includes(person);
             const encodedValue = escapeHtml(person);
             dropdown.innerHTML += `
-                <div class="bo-phan-option report-dept-option ${selected ? 'selected' : ''}" data-value="${encodedValue}" onclick="toggleReportPerson(this.dataset.value)">
+                <div class="bo-phan-option report-dept-option ${selected ? 'selected' : ''}" data-value="${encodedValue}" data-has-click="h067">
                     <span class="report-dept-check">${selected ? '<i class="fa-solid fa-check"></i>' : ''}</span>
                     <span>${escapeHtml(person)}</span>
                 </div>
@@ -5030,7 +4954,7 @@
         });
 
         document.getElementById('reportKpiGrid').innerHTML = cards.map(card => `
-            <div class="report-kpi" style="background:${hexToRgba(card.color, 0.08)}; border-color:${hexToRgba(card.color, 0.28)}; min-height:${chrome.kpi.height}px;" role="button" tabindex="0" aria-label="Cuộn tới ${escapeHtml(card.label)}" onclick="scrollToReportBlock('${card.targetId}')" onkeydown="if(event.key === 'Enter' || event.key === ' '){ event.preventDefault(); scrollToReportBlock('${card.targetId}'); }">
+            <div class="report-kpi" style="background:${hexToRgba(card.color, 0.08)}; border-color:${hexToRgba(card.color, 0.28)}; min-height:${chrome.kpi.height}px;" role="button" tabindex="0" aria-label="Cuộn tới ${escapeHtml(card.label)}" data-has-click="h068" data-has-click-target="${escapeHtml(card.targetId)}" data-has-keydown="h069" data-has-keydown-target="${escapeHtml(card.targetId)}">
                 <div class="report-kpi-header">
                     <span style="font-size: 10.5px; font-weight: 600; color: var(--text-muted); line-height: 1.2;">${escapeHtml(card.label)}</span>
                     <div class="report-kpi-icon" style="background:${hexToRgba(card.color, 0.16)}; color:${card.color};"><i class="fa-solid ${card.icon}"></i></div>
@@ -5707,7 +5631,7 @@
         }));
 
         document.getElementById('reportKpiGrid').innerHTML = loadingCards.map(card => `
-                <div class="report-kpi" style="background:${hexToRgba(card.color, 0.08)}; border-color:${hexToRgba(card.color, 0.28)};" role="button" tabindex="0" aria-label="Cuộn tới ${escapeHtml(card.label)}" onclick="scrollToReportBlock('${card.targetId}')" onkeydown="if(event.key === 'Enter' || event.key === ' '){ event.preventDefault(); scrollToReportBlock('${card.targetId}'); }">
+                <div class="report-kpi" style="background:${hexToRgba(card.color, 0.08)}; border-color:${hexToRgba(card.color, 0.28)};" role="button" tabindex="0" aria-label="Cuộn tới ${escapeHtml(card.label)}" data-has-click="h068" data-has-click-target="${escapeHtml(card.targetId)}" data-has-keydown="h069" data-has-keydown-target="${escapeHtml(card.targetId)}">
                     <div class="report-kpi-header">
                         <span style="font-size: 10.5px; font-weight: 600; color: var(--text-muted); line-height: 1.2;">${escapeHtml(card.label)}</span>
                         <div class="report-kpi-icon" style="background:${hexToRgba(card.color, 0.16)}; color:${card.color};"><i class="fa-solid ${card.icon}"></i></div>
@@ -6586,10 +6510,10 @@
 
         let btns = '';
         if (currentTab === 'pending') {
-            btns += `<button class="batch-action-btn batch-action-transfer" onclick="batchTransfer()" id="btnBatchTransfer"><i class="fa-solid fa-paper-plane"></i> Chuyển đã chọn</button>`;
-            btns += `<button class="batch-action-btn batch-action-reject" onclick="batchReject()" id="btnBatchReject"><i class="fa-solid fa-ban"></i> Đánh dấu Không liên quan</button>`;
+            btns += `<button class="batch-action-btn batch-action-transfer" data-has-click="h070" id="btnBatchTransfer"><i class="fa-solid fa-paper-plane"></i> Chuyển đã chọn</button>`;
+            btns += `<button class="batch-action-btn batch-action-reject" data-has-click="h071" id="btnBatchReject"><i class="fa-solid fa-ban"></i> Đánh dấu Không liên quan</button>`;
         } else if (currentTab === 'transferred') {
-            btns += `<button class="batch-action-btn batch-action-restore" onclick="batchRestoreTransferred()" id="btnBatchRestore"><i class="fa-solid fa-rotate-left"></i> Khôi phục đã chọn</button>`;
+            btns += `<button class="batch-action-btn batch-action-restore" data-has-click="h072" id="btnBatchRestore"><i class="fa-solid fa-rotate-left"></i> Khôi phục đã chọn</button>`;
         }
         actionsEl.innerHTML = btns;
 
@@ -6676,7 +6600,7 @@
                 let rejectButtonHtml = '';
                 if (trangThaiDuyet === 'Chờ kiểm tra' || trangThaiDuyet === 'Cần kiểm tra') {
                     rejectButtonHtml = `
-                        <button class="btn-reject" id="btn-reject-${rId}" data-so-hieu="${safeNumber}" onclick="rejectRow(${rId}, this.dataset.soHieu)" title="Đánh dấu không liên quan">
+                        <button class="btn-reject" id="btn-reject-${rId}" data-so-hieu="${safeNumber}" data-has-click="h073" data-has-click-row="${rId}" title="Đánh dấu không liên quan">
                             <i class="fa-solid fa-ban"></i> Bỏ qua
                         </button>
                     `;
@@ -6685,19 +6609,19 @@
                 actionsHtml = `
                     ${rejectButtonHtml}
                     <!-- Đã sửa onclick để gọi Popup thay vì chuyển thẳng -->
-                    <button class="btn-transfer" id="btn-${rId}" onclick="openModal(${rId}, true)" title="Cập nhật và Chuyển dữ liệu">
+                    <button class="btn-transfer" id="btn-${rId}" data-has-click="h074" data-has-click-row="${rId}" title="Cập nhật và Chuyển dữ liệu">
                         <i class="fa-solid fa-paper-plane"></i>
                     </button>
                 `;
             } else if (currentTab === 'irrelevant') {
                 actionsHtml = `
-                    <button class="btn-outline-primary" id="btn-restore-${rId}" data-so-hieu="${safeNumber}" onclick="restoreRow(${rId}, this.dataset.soHieu)" title="Khôi phục về trạng thái chờ xử lý">
+                    <button class="btn-outline-primary" id="btn-restore-${rId}" data-so-hieu="${safeNumber}" data-has-click="h075" data-has-click-row="${rId}" title="Khôi phục về trạng thái chờ xử lý">
                         <i class="fa-solid fa-rotate-left"></i> Khôi phục
                     </button>
                 `;
             } else if (currentTab === 'expired') {
                 actionsHtml = `
-                    <button class="btn-outline-primary" onclick="alert('Bản ghi này do hệ thống tự động kiểm soát dựa trên ngày hết hiệu lực.')" title="Tự động">
+                    <button class="btn-outline-primary" data-has-click="h076" title="Tự động">
                         <i class="fa-solid fa-robot"></i> Tự động
                     </button>
                 `;
@@ -6706,7 +6630,7 @@
                     actionsHtml = '';
                 } else if (row._vbqpplMatch) {
                     actionsHtml = `
-                        <button class="btn-outline-primary" id="btn-restore-${rId}" onclick="restoreTransferredRow(${rId})" title="Xóa khỏi sheet VBQPPL">
+                        <button class="btn-outline-primary" id="btn-restore-${rId}" data-has-click="h077" data-has-click-row="${rId}" title="Xóa khỏi sheet VBQPPL">
                             <i class="fa-solid fa-rotate-left"></i> Khôi phục
                         </button>
                     `;
@@ -6715,23 +6639,23 @@
                         ${row.planner_restore_status === 'restored' ? '' : `<span title="Đã đánh dấu Đã chuyển nhưng không tìm thấy bản ghi tương ứng trong VBQPPL" style="display:inline-block;margin-right:6px;padding:2px 8px;border-radius:4px;background:#fdecea;color:#c0392b;font-size:12px;font-weight:600;white-space:nowrap;">
                             <i class="fa-solid fa-triangle-exclamation"></i> Lệch trạng thái
                         </span>`}
-                        <button class="btn-outline-primary" id="btn-retry-${rId}" data-so-hieu="${safeNumber}" onclick="retryTransferMismatchedRow(${rId}, this.dataset.soHieu)" title="Chuyển lại vào VBQPPL">
+                        <button class="btn-outline-primary" id="btn-retry-${rId}" data-so-hieu="${safeNumber}" data-has-click="h078" data-has-click-row="${rId}" title="Chuyển lại vào VBQPPL">
                             <i class="fa-solid fa-rotate-right"></i> Chuyển lại
                         </button>
-                        <button class="btn-outline-primary" data-so-hieu="${safeNumber}" onclick="resetMismatchedRowToPending(${rId}, this.dataset.soHieu)" title="Reset về Chờ kiểm tra">
+                        <button class="btn-outline-primary" data-so-hieu="${safeNumber}" data-has-click="h079" data-has-click-row="${rId}" title="Reset về Chờ kiểm tra">
                             <i class="fa-solid fa-arrow-rotate-left"></i> Reset
                         </button>
                     `;
                 }
             } else if (currentTab === 'all') {
                 actionsHtml = `
-                    <button class="btn-detail" onclick="viewDetail(${rId})" title="Xem chi tiết văn bản">
+                    <button class="btn-detail" data-has-click="h080" data-has-click-row="${rId}" title="Xem chi tiết văn bản">
                         <i class="fa-solid fa-eye"></i> Xem
                     </button>
                 `;
             } else if (currentTab === 'incoming') {
                 actionsHtml = `
-                    <button class="btn-detail" onclick="viewIncomingDetail(${rId})" title="Xem chi tiết văn bản đến">
+                    <button class="btn-detail" data-has-click="h081" data-has-click-row="${rId}" title="Xem chi tiết văn bản đến">
                         <i class="fa-solid fa-eye"></i> Xem
                     </button>
                 `;
@@ -6755,7 +6679,7 @@
                 `;
             } else {
                 trMain.innerHTML = `
-                    <td class="col-checkbox"><input type="checkbox" class="row-checkbox" data-row="${rId}" ${selectedRows.has(rId) ? 'checked' : ''} onchange="toggleRowSelection(${rId}, this)"></td>
+                    <td class="col-checkbox"><input type="checkbox" class="row-checkbox" data-row="${rId}" ${selectedRows.has(rId) ? 'checked' : ''} data-has-change="h082" data-has-change-row="${rId}"></td>
                     <td>${soHieuHtml}</td>
                     <td style="text-align: center;">
                         <span class="badge ${isExpired ? (rawLoai.includes('Chờ xóa') ? 'badge-orange' : 'badge-gray') : getBadgeClass(rawLoai)}">${escapeHtml(rawLoai)}</span>
@@ -7821,7 +7745,7 @@
         const thead = document.querySelector('#dataTable thead tr');
         if (!thead) return;
         thead.innerHTML = `
-            <th class="col-checkbox"><input type="checkbox" id="selectAllCheckbox" onchange="toggleSelectAll()" title="Chọn/bỏ chọn tất cả dòng đang hiển thị"></th>
+            <th class="col-checkbox"><input type="checkbox" id="selectAllCheckbox" data-has-change="h046" title="Chọn/bỏ chọn tất cả dòng đang hiển thị"></th>
             <th width="15%" style="text-align: center;">Số hiệu</th>
             <th width="15%" style="text-align: center;">Loại văn bản</th>
             <th width="55%" style="text-align: center;">Tên văn bản</th>
@@ -8210,377 +8134,6 @@ function checkAuthStatus() {
 // ===================================================================
 
 let _introCachedData = null;
-let _introQuillEditor = null;
-
-// Khởi tạo Quill editor lần đầu (lazy — chỉ khi mở chế độ chỉnh sửa)
-function getOrInitIntroEditor() {
-    if (_introQuillEditor) return _introQuillEditor;
-
-    // Font family: style-based, áp inline font-family trực tiếp (tên đầy đủ, kể cả dấu cách)
-    const FontStyle = Quill.import('attributors/style/font');
-    FontStyle.whitelist = ['Arial','Times New Roman','Courier New','Georgia','Tahoma','Verdana','Segoe UI'];
-    Quill.register(FontStyle, true);
-
-    // Font size: pt values matching Word sizes
-    const SizeStyle = Quill.import('attributors/style/size');
-    SizeStyle.whitelist = ['8pt','9pt','10pt','11pt','12pt','14pt','16pt','18pt','20pt','24pt','28pt','36pt','48pt','72pt'];
-    Quill.register(SizeStyle, true);
-
-    // Alignment: dùng inline style="text-align:..." thay vì class ql-align-* để hoạt động cả ngoài editor
-    const AlignStyle = Quill.import('attributors/style/align');
-    Quill.register(AlignStyle, true);
-
-    _introQuillEditor = new Quill('#introQuillEditor', {
-        theme: 'snow',
-        placeholder: 'Nhập nội dung giới thiệu hệ thống...',
-        modules: {
-            toolbar: {
-                container: [
-                    [{ font: ['Arial','Times New Roman','Courier New','Georgia','Tahoma','Verdana','Segoe UI'] }],
-                    [{ size: ['8pt','9pt','10pt','11pt','12pt','14pt','16pt','18pt','20pt','24pt','28pt','36pt','48pt','72pt'] }],
-                    ['bold', 'italic', 'underline', 'strike'],
-                    [{ color: [] }, { background: [] }],
-                    [{ align: [] }],
-                    [{ list: 'ordered' }, { list: 'bullet' }],
-                    [{ indent: '-1' }, { indent: '+1' }],
-                    ['blockquote'],
-                    ['link', 'image'],
-                    ['clean']
-                ],
-                handlers: { image: _showIntroImageDialog }
-            },
-            clipboard: { matchVisual: false }
-        }
-    });
-
-    // Cập nhật preview tự động khi nội dung thay đổi
-    _introQuillEditor.on('text-change', function() {
-        const box = document.getElementById('introPreviewBox');
-        if (!box) return;
-        const html = _introQuillEditor.root.innerHTML;
-        const isEmpty = !html || html.trim() === '<p><br></p>';
-        box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : safeLimitedMarkup(html, true);
-    });
-
-    // Kéo góc để thay đổi kích thước ảnh
-    _initImageDrag(_introQuillEditor);
-    _fixIntroPickerLabels(_introQuillEditor);
-
-    // Thêm nút "Viền" vào toolbar để bật/tắt viền bảng tại con trỏ
-    (function() {
-        var tbEl = _introQuillEditor.getModule('toolbar').container;
-        var grp = document.createElement('span');
-        grp.className = 'ql-formats';
-        var btn = document.createElement('button');
-        btn.className = 'ql-border-toggle';
-        btn.title = 'Bật/tắt viền bảng (đặt con trỏ vào trong bảng)';
-        btn.innerHTML = '<i class="fa-solid fa-border-all" style="font-size:11px;pointer-events:none;"></i> Viền';
-        btn.addEventListener('click', function(e) { e.preventDefault(); _handleBorderToggle(); });
-        grp.appendChild(btn);
-        tbEl.appendChild(grp);
-    })();
-
-    return _introQuillEditor;
-}
-
-// Dialog chèn ảnh: cho phép dán URL hoặc tải file từ máy
-function _showIntroImageDialog() {
-    const savedRange = _introQuillEditor.getSelection(true);
-
-    const overlay = document.createElement('div');
-    overlay.className = 'intro-img-dialog-overlay';
-
-    overlay.innerHTML = `
-<div class="intro-img-dialog">
-  <h4><i class="fa-solid fa-image" style="color:var(--has-teal);margin-right:7px;"></i>Chèn hình ảnh</h4>
-  <div class="idg-label">Từ URL</div>
-  <div class="idg-url-row">
-    <input type="text" id="_idgUrlInput" placeholder="https://..." autocomplete="off">
-    <button id="_idgUrlBtn"><i class="fa-solid fa-check"></i> Chèn</button>
-  </div>
-  <div class="idg-label">Từ máy tính</div>
-  <label class="idg-file-label">
-    <i class="fa-solid fa-upload"></i> Chọn ảnh
-    <input type="file" accept="image/*" id="_idgFileInput" style="display:none;">
-  </label>
-  <div class="idg-note"><i class="fa-solid fa-circle-info"></i> Ảnh từ máy lưu dạng base64 — khuyến nghị dùng URL (Google Drive, Imgur...) nếu ảnh &gt;1 MB.</div>
-  <div class="idg-footer"><button class="idg-cancel" id="_idgCancel">Hủy</button></div>
-</div>`;
-
-    document.body.appendChild(overlay);
-    const urlInput = overlay.querySelector('#_idgUrlInput');
-    setTimeout(() => urlInput && urlInput.focus(), 50);
-
-    function closeDialog() { document.body.removeChild(overlay); }
-
-    function insertUrl() {
-        const url = (urlInput.value || '').trim();
-        if (!url) { urlInput.focus(); return; }
-        const idx = savedRange ? savedRange.index : _introQuillEditor.getLength();
-        _introQuillEditor.insertEmbed(idx, 'image', url);
-        closeDialog();
-    }
-
-    overlay.querySelector('#_idgUrlBtn').addEventListener('click', insertUrl);
-    urlInput.addEventListener('keydown', function(e) { if (e.key === 'Enter') insertUrl(); });
-
-    overlay.querySelector('#_idgFileInput').addEventListener('change', function() {
-        const file = this.files && this.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = function(e) {
-            const idx = savedRange ? savedRange.index : _introQuillEditor.getLength();
-            _introQuillEditor.insertEmbed(idx, 'image', e.target.result);
-            showToast('Ảnh đã chèn', 'Ảnh được lưu dạng base64. Nếu ảnh lớn (>1 MB) có thể vượt giới hạn lưu trữ — khuyến nghị dùng URL.', 'warning');
-            closeDialog();
-        };
-        reader.readAsDataURL(file);
-    });
-
-    overlay.querySelector('#_idgCancel').addEventListener('click', closeDialog);
-    overlay.addEventListener('click', function(e) { if (e.target === overlay) closeDialog(); });
-}
-
-// Bật/tắt viền của bảng tại vị trí con trỏ
-function _handleBorderToggle() {
-    const editor = _introQuillEditor;
-    const range = editor.getSelection();
-    if (!range) {
-        showToast('Viền bảng', 'Hãy đặt con trỏ vào trong bảng trước.', 'warning');
-        return;
-    }
-    const [leaf] = editor.getLeaf(range.index);
-    let node = leaf && leaf.domNode;
-    let table = null;
-    while (node && node !== editor.root) {
-        if (node.tagName === 'TABLE') { table = node; break; }
-        node = node.parentElement;
-    }
-    if (!table) {
-        showToast('Viền bảng', 'Hãy đặt con trỏ vào trong bảng trước.', 'warning');
-        return;
-    }
-    const noBorder = table.getAttribute('data-no-border') === '1';
-    const cells = table.querySelectorAll('td, th');
-    if (noBorder) {
-        table.removeAttribute('data-no-border');
-        cells.forEach(function(c) { c.style.border = '1px solid #ccc'; });
-    } else {
-        table.setAttribute('data-no-border', '1');
-        cells.forEach(function(c) { c.style.border = 'none'; });
-    }
-    const box = document.getElementById('introPreviewBox');
-    if (box) {
-        const html = editor.root.innerHTML;
-        box.innerHTML = (!html || html.trim() === '<p><br></p>')
-            ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : safeLimitedMarkup(html, true);
-    }
-}
-
-// Chèn span text thực vào font/size picker (thay thế ::before của Quill Snow)
-// và theo dõi thay đổi data-value qua MutationObserver để cập nhật label button
-function _fixIntroPickerLabels(editor) {
-    var container = document.getElementById('introEditorContainer');
-    if (!container) return;
-
-    var FONTS = {
-        '': 'Font chữ',
-        'Arial': 'Arial',
-        'Times New Roman': 'Times New Roman',
-        'Courier New': 'Courier New',
-        'Georgia': 'Georgia',
-        'Tahoma': 'Tahoma',
-        'Verdana': 'Verdana',
-        'Segoe UI': 'Segoe UI'
-    };
-    var FONT_CSS = {
-        'Arial': 'Arial, sans-serif',
-        'Times New Roman': "'Times New Roman', serif",
-        'Courier New': "'Courier New', monospace",
-        'Georgia': 'Georgia, serif',
-        'Tahoma': 'Tahoma, sans-serif',
-        'Verdana': 'Verdana, sans-serif',
-        'Segoe UI': "'Segoe UI', sans-serif"
-    };
-    var SIZES = {
-        '': 'Cỡ chữ',
-        '8pt':'8','9pt':'9','10pt':'10','11pt':'11','12pt':'12',
-        '14pt':'14','16pt':'16','18pt':'18','20pt':'20',
-        '24pt':'24','28pt':'28','36pt':'36','48pt':'48','72pt':'72'
-    };
-
-    function addSpan(el, text, fontCss) {
-        var s = document.createElement('span');
-        s.className = 'ql-label-text';
-        s.textContent = text;
-        if (fontCss) s.style.fontFamily = fontCss;
-        el.appendChild(s);
-        return s;
-    }
-
-    function fontLabel(val) {
-        return FONTS[val] !== undefined ? FONTS[val] : (val || 'Font mặc định');
-    }
-    function sizeLabel(val) {
-        return SIZES[val] !== undefined ? SIZES[val] : (val || 'Cỡ chữ');
-    }
-
-    // Chèn span vào từng item trong dropdown font
-    container.querySelectorAll('.ql-font .ql-picker-item').forEach(function(item) {
-        var val = item.getAttribute('data-value') || '';
-        addSpan(item, fontLabel(val), FONT_CSS[val] || null);
-    });
-
-    // Chèn span vào label (nút) của font picker + theo dõi thay đổi
-    var fontLabelEl = container.querySelector('.ql-font .ql-picker-label');
-    var fontLabelSpan = fontLabelEl ? addSpan(fontLabelEl, 'Font mặc định', null) : null;
-    if (fontLabelEl && fontLabelSpan) {
-        new MutationObserver(function() {
-            var val = fontLabelEl.getAttribute('data-value') || '';
-            fontLabelSpan.textContent = fontLabel(val);
-            fontLabelSpan.style.fontFamily = FONT_CSS[val] || '';
-        }).observe(fontLabelEl, { attributes: true, attributeFilter: ['data-value'] });
-    }
-
-    // Chèn span vào từng item trong dropdown size
-    container.querySelectorAll('.ql-size .ql-picker-item').forEach(function(item) {
-        var val = item.getAttribute('data-value') || '';
-        addSpan(item, sizeLabel(val), null);
-    });
-
-    // Chèn span vào label (nút) của size picker + theo dõi thay đổi
-    var sizeLabelEl = container.querySelector('.ql-size .ql-picker-label');
-    var sizeLabelSpan = sizeLabelEl ? addSpan(sizeLabelEl, 'Cỡ chữ', null) : null;
-    if (sizeLabelEl && sizeLabelSpan) {
-        new MutationObserver(function() {
-            var val = sizeLabelEl.getAttribute('data-value') || '';
-            sizeLabelSpan.textContent = sizeLabel(val);
-        }).observe(sizeLabelEl, { attributes: true, attributeFilter: ['data-value'] });
-    }
-}
-
-// Resize ảnh bằng cách kéo góc — thêm 4 handle khi click vào ảnh
-function _initImageDrag(editor) {
-    var _overlay = null;
-    var _img = null;
-
-    function _positionOverlay() {
-        if (!_img || !_overlay) return;
-        var editorEl = editor.root;
-        var editorRect = editorEl.getBoundingClientRect();
-        var imgRect = _img.getBoundingClientRect();
-        _overlay.style.left = (imgRect.left - editorRect.left + editorEl.scrollLeft) + 'px';
-        _overlay.style.top  = (imgRect.top  - editorRect.top  + editorEl.scrollTop)  + 'px';
-        _overlay.style.width  = imgRect.width  + 'px';
-        _overlay.style.height = imgRect.height + 'px';
-    }
-
-    function _makeHandle(cls, getCursor) {
-        var h = document.createElement('div');
-        h.className = 'intro-img-handle ' + cls;
-        h.addEventListener('mousedown', function(e) {
-            e.preventDefault();
-            e.stopPropagation();
-            var startX = e.clientX, startY = e.clientY;
-            var startW = _img.offsetWidth  || _img.naturalWidth  || 200;
-            var startH = _img.offsetHeight || _img.naturalHeight || 150;
-            var ratio  = startH / (startW || 1);
-            function onMove(ev) {
-                var dx = ev.clientX - startX;
-                var newW = Math.max(40, startW + getCursor(dx));
-                _img.style.width  = newW + 'px';
-                _img.style.height = (newW * ratio) + 'px';
-                _positionOverlay();
-            }
-            function onUp() {
-                document.removeEventListener('mousemove', onMove);
-                document.removeEventListener('mouseup', onUp);
-                // Cập nhật preview sau khi resize xong
-                var box = document.getElementById('introPreviewBox');
-                if (box) {
-                    var html = editor.root.innerHTML;
-                    var isEmpty = !html || html.trim() === '<p><br></p>';
-                    box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : safeLimitedMarkup(html, true);
-                }
-            }
-            document.addEventListener('mousemove', onMove);
-            document.addEventListener('mouseup', onUp);
-        });
-        return h;
-    }
-
-    function _showOverlay(img) {
-        _removeOverlay();
-        _img = img;
-        var editorEl = editor.root;
-        editorEl.style.position = 'relative';
-        _overlay = document.createElement('div');
-        _overlay.className = 'intro-img-overlay';
-        // 4 góc: se=phải-dưới, sw=trái-dưới, ne=phải-trên, nw=trái-trên
-        _overlay.appendChild(_makeHandle('se', function(dx){ return  dx; }));
-        _overlay.appendChild(_makeHandle('sw', function(dx){ return -dx; }));
-        _overlay.appendChild(_makeHandle('ne', function(dx){ return  dx; }));
-        _overlay.appendChild(_makeHandle('nw', function(dx){ return -dx; }));
-        editorEl.appendChild(_overlay);
-        _positionOverlay();
-    }
-
-    function _removeOverlay() {
-        if (_overlay && _overlay.parentNode) _overlay.parentNode.removeChild(_overlay);
-        _overlay = null;
-        _img = null;
-    }
-
-    editor.root.addEventListener('click', function(e) {
-        if (e.target.tagName === 'IMG') {
-            _showOverlay(e.target);
-        } else if (!_overlay || !_overlay.contains(e.target)) {
-            _removeOverlay();
-        }
-    });
-
-    document.addEventListener('mousedown', function(e) {
-        if (!_overlay) return;
-        if (!editor.root.contains(e.target) && !_overlay.contains(e.target)) {
-            _removeOverlay();
-        }
-    });
-}
-
-// Chèn bảng 3×3 vào vị trí con trỏ trong editor
-function insertIntroTable() {
-    const editor = _introQuillEditor;
-    if (!editor) {
-        showToast('Editor chưa sẵn sàng', 'Vui lòng mở chế độ chỉnh sửa trước.', 'warning');
-        return;
-    }
-    const tableHtml = `<table style="border-collapse:collapse;width:100%;margin:12px 0;">
-<thead><tr>
-  <th style="border:1px solid #ccc;padding:8px 12px;background:#f5f7fa;text-align:left;font-weight:600;">Tiêu đề 1</th>
-  <th style="border:1px solid #ccc;padding:8px 12px;background:#f5f7fa;text-align:left;font-weight:600;">Tiêu đề 2</th>
-  <th style="border:1px solid #ccc;padding:8px 12px;background:#f5f7fa;text-align:left;font-weight:600;">Tiêu đề 3</th>
-</tr></thead>
-<tbody>
-<tr>
-  <td style="border:1px solid #ccc;padding:8px 12px;">Ô 1</td>
-  <td style="border:1px solid #ccc;padding:8px 12px;">Ô 2</td>
-  <td style="border:1px solid #ccc;padding:8px 12px;">Ô 3</td>
-</tr>
-<tr>
-  <td style="border:1px solid #ccc;padding:8px 12px;">Ô 4</td>
-  <td style="border:1px solid #ccc;padding:8px 12px;">Ô 5</td>
-  <td style="border:1px solid #ccc;padding:8px 12px;">Ô 6</td>
-</tr>
-</tbody></table><p><br></p>`;
-    const range = editor.getSelection(true);
-    editor.clipboard.dangerouslyPasteHTML(range ? range.index : editor.getLength(), tableHtml);
-}
-
-// Chuyển ql-align-* class (định dạng cũ) sang inline style để Quill style-attributor nhận đúng
-function _normalizeAlignToInlineStyle(html) {
-    return safeLimitedMarkup(html, true);
-}
-
 async function loadIntroContent() {
     const viewContent = document.getElementById('introViewContent');
     if (!viewContent) return;
@@ -8621,7 +8174,7 @@ function renderIntroView(data) {
 
     let html = '<div class="intro-section">';
     if (safeImageUrl(data.image_url)) {
-        html += `<img src="${escapeHtml(safeImageUrl(data.image_url))}" alt="Ảnh giới thiệu" class="intro-view-image" onerror="this.style.display='none'">`;
+        html += `<img src="${escapeHtml(safeImageUrl(data.image_url))}" alt="Ảnh giới thiệu" class="intro-view-image" data-has-error="h083">`;
     }
     if (data.title) html += `<h2>${escapeHtml(data.title)}</h2>`;
     if (data.updated_at) {
@@ -8642,156 +8195,6 @@ function renderIntroEmpty() {
     if (!viewContent) return;
     viewContent.innerHTML = '<div class="intro-empty"><i class="fa-solid fa-file-circle-question"></i>Chưa có nội dung giới thiệu. Vui lòng liên hệ quản trị viên để cập nhật.</div>';
 }
-
-function showIntroEditMode() {
-    if (!isAdminLoggedIn()) return;
-
-    const viewMode = document.getElementById('introViewMode');
-    const editMode = document.getElementById('introEditMode');
-    if (viewMode) viewMode.style.display = 'none';
-    if (editMode) editMode.style.display = 'block';
-
-    const data = _introCachedData || {};
-    const titleEl = document.getElementById('introEditTitle');
-    const imageUrlEl = document.getElementById('introEditImageUrl');
-    if (titleEl) titleEl.value = data.title || '';
-    if (imageUrlEl) imageUrlEl.value = data.image_url || '';
-
-    document.getElementById('introImagePreviewWrap').style.display = 'none';
-
-    // Khởi tạo editor (lazy) và nạp nội dung
-    // _normalizeAlignToInlineStyle: chuyển ql-align-* class cũ → inline style để style-attributor nhận đúng
-    const editor = getOrInitIntroEditor();
-    const normalizedContent = _normalizeAlignToInlineStyle(data.content || '');
-    if (normalizedContent) {
-        editor.clipboard.dangerouslyPasteHTML(0, normalizedContent);
-    } else {
-        editor.setContents([]);
-    }
-
-    // Cập nhật preview lần đầu
-    const box = document.getElementById('introPreviewBox');
-    if (box) {
-        const html = editor.root.innerHTML;
-        const isEmpty = !html || html.trim() === '<p><br></p>';
-        box.innerHTML = isEmpty ? '<em style="color:#bbb;">Nhập nội dung để xem trước...</em>' : safeLimitedMarkup(html, true);
-    }
-
-    if (data.image_url) previewIntroImage();
-}
-
-function cancelIntroEdit() {
-    const viewMode = document.getElementById('introViewMode');
-    const editMode = document.getElementById('introEditMode');
-    if (editMode) editMode.style.display = 'none';
-    if (viewMode) viewMode.style.display = 'block';
-}
-
-function previewIntroImage() {
-    const url = (document.getElementById('introEditImageUrl').value || '').trim();
-    const wrap = document.getElementById('introImagePreviewWrap');
-    const img = document.getElementById('introImagePreview');
-    const warn = document.getElementById('introImageLocalWarning');
-    const safe = safeImageUrl(url);
-    if (!safe) { img.removeAttribute('src'); if (wrap) wrap.style.display = 'none'; return; }
-    img.src = safe;
-    wrap.style.display = 'block';
-    warn.style.display = url.startsWith('data:') ? 'block' : 'none';
-}
-
-function handleIntroImageFile(input) {
-    const file = input.files && input.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function(e) {
-        const dataUrl = safeImageUrl(e.target.result);
-        if (!dataUrl) { showToast('Ảnh không hợp lệ', 'Chỉ hỗ trợ ảnh PNG, JPEG, GIF hoặc WebP.', 'warning'); return; }
-        document.getElementById('introEditImageUrl').value = dataUrl;
-        const wrap = document.getElementById('introImagePreviewWrap');
-        const img = document.getElementById('introImagePreview');
-        const warn = document.getElementById('introImageLocalWarning');
-        img.src = dataUrl;
-        wrap.style.display = 'block';
-        warn.style.display = 'block';
-    };
-    reader.readAsDataURL(file);
-    input.value = '';
-}
-
-function updateIntroPreview() {
-    const editor = _introQuillEditor;
-    const box = document.getElementById('introPreviewBox');
-    if (!box || !editor) return;
-    const html = editor.root.innerHTML;
-    const isEmpty = !html || html.trim() === '<p><br></p>';
-    box.innerHTML = isEmpty ? '<em style="color:#bbb;">Chưa có nội dung.</em>' : safeLimitedMarkup(html, true);
-}
-
-async function reloadIntroFromServer() {
-    await loadIntroContent();
-    showIntroEditMode();
-}
-
-async function saveIntroContent() {
-    if (!isAdminLoggedIn()) return;
-
-    const title = (document.getElementById('introEditTitle').value || '').trim();
-    const imageUrl = (document.getElementById('introEditImageUrl').value || '').trim();
-
-    // Lấy HTML từ Quill editor; chuẩn hóa ql-align-* class còn sót → inline style trước khi lưu
-    const editor = _introQuillEditor;
-    let content = '';
-    if (editor) {
-        const raw = editor.root.innerHTML;
-        content = (raw.trim() === '<p><br></p>' ? '' : _normalizeAlignToInlineStyle(raw)).trim();
-    }
-
-    if (imageUrl.startsWith('data:')) {
-        showToast('Không thể lưu ảnh cục bộ (ảnh bìa)', 'Vui lòng tải ảnh lên Google Drive, Imgur... và dán URL vào ô URL ảnh.', 'error');
-        return;
-    }
-
-    // Cảnh báo nếu nội dung chứa ảnh nhúng base64
-    if (content.includes('src="data:')) {
-        const ok = confirm(
-            'Nội dung có chứa ảnh nhúng trực tiếp (base64).\n' +
-            'Ảnh dạng này có thể làm nội dung vượt giới hạn lưu trữ (9 KB/property).\n\n' +
-            'Khuyến nghị: Tải ảnh lên Google Drive / Imgur rồi dán URL thay vì nhúng trực tiếp.\n\n' +
-            'Bạn vẫn muốn tiếp tục lưu không?'
-        );
-        if (!ok) return;
-    }
-
-    const btn = document.getElementById('btnSaveIntro');
-    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Đang lưu...'; }
-
-    try {
-        const response = await fetchWebApp(WEBAPP_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({
-                token: TOKEN,
-                action: 'save_intro_content',
-                payload: { title, content, image_url: imageUrl }
-            })
-        });
-        const result = await response.json();
-        if (result.ok) {
-            _introCachedData = { title, content, image_url: imageUrl, updated_at: result.updated_at || new Date().toISOString() };
-            showToast('Đã lưu thành công', 'Nội dung giới thiệu đã được cập nhật.', 'success');
-            cancelIntroEdit();
-            renderIntroView(_introCachedData);
-        } else {
-            showToast('Lưu thất bại', result.message || 'Không thể lưu nội dung. Vui lòng thử lại.', 'error');
-        }
-    } catch (e) {
-        showToast('Lỗi kết nối', 'Không thể kết nối đến máy chủ. Vui lòng thử lại.', 'error');
-    } finally {
-        if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-floppy-disk"></i> Lưu'; }
-    }
-}
-
-// ===================================================================
 
 // 1. TỪ ĐIỂN PHÂN LOẠI (Bạn có thể tự do thêm/sửa danh mục ở đây)
     const danhMucVBQPPL = {
@@ -9020,7 +8423,7 @@ async function saveIntroContent() {
             const mauNen = sanitizeHexColor(mauBoPhan[bp], '#edf2f7');
             container.innerHTML += `
                 <div class="bo-phan-badge" style="background-color: ${mauNen};">
-                    ${escapeHtml(bp)} <span class="badge-close" data-value="${escapeHtml(bp)}" onclick="xoaBoPhan(event, this.dataset.value)">×</span>
+                    ${escapeHtml(bp)} <span class="badge-close" data-value="${escapeHtml(bp)}" data-has-click="h084">×</span>
                 </div>
             `;
         });
@@ -9051,6 +8454,114 @@ async function saveIntroContent() {
     }
     // Khóa UI cho đến khi backend xác minh cookie.
     checkAuthStatus();
+
+    // GD01 CSP: fixed callbacks replace executable HTML attributes. Never
+    // interpret a data attribute as JavaScript or look up arbitrary globals.
+    const HAS_UI_HANDLERS = Object.freeze({
+        h001: function(event) { switchTab('intro'); },
+        h002: function(event) { switchTab('all'); },
+        h003: function(event) { switchTab('incoming'); },
+        h004: function(event) { switchTab('pending'); },
+        h005: function(event) { switchTab('transferred'); },
+        h006: function(event) { switchTab('irrelevant'); },
+        h007: function(event) { switchTab('expired'); },
+        h008: function(event) { switchTab('reports'); },
+        h009: function(event) { switchTab('analytics'); },
+        h010: function(event) { toggleAuth(); },
+        h011: function(event) { scrollToNextAction(); },
+        h012: function(event) { loadData(); },
+        h013: function(event) { toggleReportDateDropdown(); },
+        h014: function(event) { applyReportFilters(); },
+        h015: function(event) { clearReportDateRange(); },
+        h016: function(event) { toggleReportDeptDropdown(); },
+        h017: function(event) { toggleReportPersonDropdown(); },
+        h018: function(event) { toggleReportCustomizeMode(); },
+        h019: function(event) { loadReportData(); },
+        h020: function(event) { exportReportData('png'); },
+        h021: function(event) { exportReportData('pdf'); },
+        h022: function(event) { openReportConfigModal(); },
+        h023: function(event) { saveCurrentReportLayoutConfig(); },
+        h024: function(event) { resetReportDashboardConfig(); },
+        h025: function(event) { toggleReportCustomizeMode(false); },
+        h026: function(event) { loadAnalyticsData(); },
+        h027: function(event) { analyticsResetFilter(); },
+        h028: function(event) { applySort(); },
+        h029: function(event) { applyFilters(); },
+        h030: function(event) { if(event.key==='Enter')applyFilters(); },
+        h031: function(event) { applyFilters(); },
+        h032: function(event) { toggleAdvancedSearch(); },
+        h033: function(event) { openExtendedSearch(); },
+        h034: function(event) { handleLinkedFilters('linhvuc'); },
+        h035: function(event) { handleLinkedFilters('chude'); },
+        h036: function(event) { handleLinkedFilters('muc'); },
+        h037: function(event) { applyFilters(); },
+        h038: function(event) { toggleVbqpplDateDropdown(); },
+        h039: function(event) { updateVbqpplDateDisplay(); applyFilters();; },
+        h040: function(event) { clearVbqpplDateRange(); },
+        h041: function(event) { clearAdvancedFilters(); },
+        h042: function(event) { toggleIncomingDateDropdown(); },
+        h043: function(event) { updateIncomingDateDisplay(); applyIncomingFilters();; },
+        h044: function(event) { clearIncomingDateRange(); },
+        h045: function(event) { applyIncomingFilters(); },
+        h046: function(event) { toggleSelectAll(); },
+        h047: function(event) { closeModal('editModal'); },
+        h048: function(event) { xuLyDoiLinhVuc(); },
+        h049: function(event) { xuLyDoiChuDe(); },
+        h050: function(event) { xuLyDoiMuc(); },
+        h051: function(event) { toggleBoPhanDropdown(); },
+        h052: function(event) { toggleBoPhan('HO'); },
+        h053: function(event) { toggleBoPhan('HR'); },
+        h054: function(event) { toggleBoPhan('FAD'); },
+        h055: function(event) { toggleBoPhan('ITD'); },
+        h056: function(event) { toggleBoPhan('SOD'); },
+        h057: function(event) { toggleBoPhan('EDU'); },
+        h058: function(event) { toggleBoPhan('CREM'); },
+        h059: function(event) { saveEdit(); },
+        h060: function(event) { closeModal('welcomeModal'); },
+        h061: function(event) { actionFromPopup(); },
+        h062: function(event) { closeModal('confirmModal'); },
+        h063: function(event) { closeModal('detailModal'); },
+        h064: function(event) { closeModal('reportConfigModal'); },
+        h065: function(event) { saveReportDashboardConfig(); },
+        h066: function(event) { toggleReportDept(this.dataset.value); },
+        h067: function(event) { toggleReportPerson(this.dataset.value); },
+        h068: function(event) { const target = this.getAttribute('data-has-click-target'); if (!/^[A-Za-z0-9_-]{1,128}$/.test(target || '')) return; scrollToReportBlock(target); },
+        h069: function(event) { const target = this.getAttribute('data-has-keydown-target'); if (!/^[A-Za-z0-9_-]{1,128}$/.test(target || '')) return; if(event.key === 'Enter' || event.key === ' '){ event.preventDefault(); scrollToReportBlock(target); }; },
+        h070: function(event) { batchTransfer(); },
+        h071: function(event) { batchReject(); },
+        h072: function(event) { batchRestoreTransferred(); },
+        h073: function(event) { const row = Number(this.getAttribute('data-has-click-row')); if (!Number.isSafeInteger(row) || row < 2) return; rejectRow(row, this.dataset.soHieu); },
+        h074: function(event) { const row = Number(this.getAttribute('data-has-click-row')); if (!Number.isSafeInteger(row) || row < 2) return; openModal(row, true); },
+        h075: function(event) { const row = Number(this.getAttribute('data-has-click-row')); if (!Number.isSafeInteger(row) || row < 2) return; restoreRow(row, this.dataset.soHieu); },
+        h076: function(event) { alert('Bản ghi này do hệ thống tự động kiểm soát dựa trên ngày hết hiệu lực.'); },
+        h077: function(event) { const row = Number(this.getAttribute('data-has-click-row')); if (!Number.isSafeInteger(row) || row < 2) return; restoreTransferredRow(row); },
+        h078: function(event) { const row = Number(this.getAttribute('data-has-click-row')); if (!Number.isSafeInteger(row) || row < 2) return; retryTransferMismatchedRow(row, this.dataset.soHieu); },
+        h079: function(event) { const row = Number(this.getAttribute('data-has-click-row')); if (!Number.isSafeInteger(row) || row < 2) return; resetMismatchedRowToPending(row, this.dataset.soHieu); },
+        h080: function(event) { const row = Number(this.getAttribute('data-has-click-row')); if (!Number.isSafeInteger(row) || row < 2) return; viewDetail(row); },
+        h081: function(event) { const row = Number(this.getAttribute('data-has-click-row')); if (!Number.isSafeInteger(row) || row < 2) return; viewIncomingDetail(row); },
+        h082: function(event) { const row = Number(this.getAttribute('data-has-change-row')); if (!Number.isSafeInteger(row) || row < 2) return; toggleRowSelection(row, this); },
+        h083: function(event) { this.style.display='none'; },
+        h084: function(event) { xoaBoPhan(event, this.dataset.value); },
+        h085: function(event) { if(event.key === 'Enter') submitLogin(); },
+        h086: function(event) { closeLoginModal(); },
+        h087: function(event) { submitLogin(); }
+    });
+    ["click","change","input","keydown","error","keypress"].forEach(type => {
+        document.addEventListener(type, event => {
+            const attr = 'data-has-' + type;
+            let node = event.target;
+            if (node && node.nodeType !== 1) node = node.parentElement;
+            while (node && node.nodeType === 1) {
+                const id = node.getAttribute(attr);
+                if (id && Object.prototype.hasOwnProperty.call(HAS_UI_HANDLERS, id)) {
+                    HAS_UI_HANDLERS[id].call(node, event);
+                    if (event.cancelBubble || type === 'error') break;
+                }
+                if (type === 'error') break;
+                node = node.parentElement;
+            }
+        }, type === 'error');
+    });
 </script>
 <script>
 /* ===================================================================
@@ -9178,6 +8689,11 @@ function _renderAccessAnalytics(data) {
     if (canvas)  canvas.style.display  = '';
     if (emptyEl) emptyEl.style.display = 'none';
 
+    if (typeof Chart !== 'function') {
+        if (canvas) canvas.style.display = 'none';
+        if (emptyEl) { emptyEl.style.display = 'block'; emptyEl.textContent = 'Chưa tải được thư viện biểu đồ.'; }
+        return;
+    }
     _analyticsAccessChart = new Chart(canvas, {
         type: 'bar',
         data: {
@@ -9251,6 +8767,11 @@ function _renderDocviewAnalytics(data) {
 
     const palette = ['#00949a','#1b2a59','#f57025','#1a73e8','#0f9d58','#9334e6','#f29900','#d93025','#00bcd4','#607d8b'];
 
+    if (typeof Chart !== 'function') {
+        if (canvas2) canvas2.style.display = 'none';
+        if (emptyEl2) { emptyEl2.style.display = 'block'; emptyEl2.textContent = 'Chưa tải được thư viện biểu đồ.'; }
+        return;
+    }
     _analyticsLinhVucChart = new Chart(canvas2, {
         type: 'doughnut',
         data: {
@@ -9297,12 +8818,12 @@ function _renderDocviewAnalytics(data) {
         
         <!-- Ô nhập mật khẩu (Nhận diện phím Enter) -->
         <input type="password" id="adminPasswordInput" placeholder="Nhập mật khẩu..." 
-               onkeypress="if(event.key === 'Enter') submitLogin()"
+               data-has-keypress="h085"
                style="width: 100%; padding: 10px; margin-bottom: 20px; border: 1px solid #cbd5e0; border-radius: 6px; box-sizing: border-box; font-family: inherit;">
         
         <div style="display: flex; justify-content: flex-end; gap: 10px;">
-            <button onclick="closeLoginModal()" style="padding: 8px 16px; border: 1px solid #cbd5e0; background: white; border-radius: 6px; cursor: pointer;">Hủy</button>
-            <button id="btnAdminLogin" onclick="submitLogin()" style="padding: 8px 16px; border: none; background: #1a73e8; color: white; border-radius: 6px; cursor: pointer; font-weight: 500;">OK</button>
+            <button data-has-click="h086" style="padding: 8px 16px; border: 1px solid #cbd5e0; background: white; border-radius: 6px; cursor: pointer;">Hủy</button>
+            <button id="btnAdminLogin" data-has-click="h087" style="padding: 8px 16px; border: none; background: #1a73e8; color: white; border-radius: 6px; cursor: pointer; font-weight: 500;">OK</button>
         </div>
     </div>
 </div>

@@ -131,6 +131,7 @@ class CookieTests(unittest.TestCase):
         for action in cookie.INTERNAL_AUTH_ACTIONS | backend.SERVICE_ONLY_ACTIONS:
             self.assertEqual(self.post(action, handle=HANDLE).status_code, 403)
         self.assertEqual(self.post("verify_admin", handle=HANDLE).status_code, 409)
+        self.assertEqual(self.post("request_planner_sync_envelope", handle=HANDLE).status_code, 403)
         self.assertEqual(self.post("unknown_write", handle=HANDLE).status_code, 403)
         self.client.call.assert_not_called()
 

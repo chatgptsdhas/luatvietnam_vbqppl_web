@@ -1359,6 +1359,19 @@ graphSessionCheck('GD01 all 32 pending rotations fit property budget and old v1 
   assert.strictEqual(f.login().error, 'ADMIN_GRAPH_SESSION_LIMIT');
 });
 
+graphSessionCheck('GD01 denies legacy Planner envelope even when queue flag is off', f => {
+  const a = f.login();
+  scriptProps.PLANNER_QUEUE_ENABLED = 'false';
+  for (const path of ['/sync-webapp-to-planner', '/delete-planner-task']) {
+    const denied = f.admin(a.adminSession, 'request_planner_sync_envelope', {path, envelope_payload:{}});
+    assert.strictEqual(denied.error, 'INVALID_REQUEST');
+    assert.strictEqual(denied.envelope, undefined);
+  }
+  for (const action of ['__proto__','constructor','toString','revokeAllGraphAdminSessions']) {
+    assert.strictEqual(f.call(action).error, 'ACTION_NOT_SUPPORTED');
+  }
+});
+
 console.log('\n----------------------------------------');
 console.log(`TOTAL: ${pass + fail}, PASS: ${pass}, FAIL: ${fail}`);
 process.exit(fail > 0 ? 1 : 0);

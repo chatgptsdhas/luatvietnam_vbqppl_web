@@ -171,7 +171,13 @@ function doPost(e) {
 
   try {
     const request = parseRequest_(e);
-    const securityGroup = ACTION_SECURITY_GROUP_[request.action];
+    if (typeof request.action !== 'string' ||
+        (!Object.prototype.hasOwnProperty.call(ACTION_SECURITY_GROUP_, request.action) &&
+         !GRAPH_ADMIN_AUTH_ACTIONS_.includes(request.action))) {
+      return jsonResponse_({ok: false, error: 'ACTION_NOT_SUPPORTED', message: 'Action không được hỗ trợ.'});
+    }
+    const securityGroup = Object.prototype.hasOwnProperty.call(ACTION_SECURITY_GROUP_, request.action)
+      ? ACTION_SECURITY_GROUP_[request.action] : null;
     const graphMode = securityGroup === 'C' ? graphAdminSessionMode_() : null;
     const isPlannerQueueAction = ['get_planner_queue_mode', 'claim_planner_job', 'begin_planner_job', 'finish_planner_job',
       'claim_planner_restore', 'begin_planner_restore_delete', 'finish_planner_restore'].includes(request.action);
@@ -341,6 +347,9 @@ function doPost(e) {
       // P0 mục XIV: Dashboard xin envelope đã ký để tự gọi Planner Sync Server cục bộ —
       // frontend KHÔNG BAO GIỜ biết PLANNER_SYNC_SHARED_SECRET. Nhóm C — cần admin session.
       case 'request_planner_sync_envelope': {
+        // New admin sessions use the service-owned queue exclusively. Never
+        // mint an independent local-server bearer that outlives Graph revocation.
+        if (graphMode !== 'legacy') throw graphAdminError_('INVALID_REQUEST');
         const payload = request.payload || {};
         const path = String(payload.path || '');
         if (path === '/delete-planner-task') {

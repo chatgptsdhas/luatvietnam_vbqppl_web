@@ -59,6 +59,8 @@ class handler(JsonApiHandler):
             if cookie_mode():
                 if action == "verify_admin":
                     raise ApiProblem(HTTPStatus.CONFLICT, "ADMIN_CLIENT_UPGRADE_REQUIRED", "Vui lòng tải lại Dashboard.")
+                if action == "request_planner_sync_envelope":
+                    raise ApiProblem(HTTPStatus.FORBIDDEN, "ACTION_NOT_ALLOWED", "Sử dụng hàng đợi đồng bộ Planner.")
                 if action in BROWSER_AUTH_ACTIONS or action in ADMIN_ACTIONS:
                     status, result, cookie = cookie_action(AppsScriptClient(), self.headers, action, request, payload)
                     result["correlationId"] = request_id

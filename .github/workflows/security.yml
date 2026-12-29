@@ -59,6 +59,9 @@ jobs:
       - name: Run GD01 Dashboard cookie session fixtures
         run: node tests/test_dashboard_cookie_session.js
 
+      - name: Verify static CSP and public CDN bytes against pinned SRI
+        run: python scripts/dashboard_csp.py --verify-cdn
+
       - name: Install Chromium for isolated Dashboard XSS fixtures
         run: python -m playwright install --with-deps chromium
 
