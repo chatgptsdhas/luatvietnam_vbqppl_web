@@ -186,14 +186,21 @@ class TestDashboardFrontendStaticChecks(unittest.TestCase):
         # chỉ còn xuất hiện trong danh sách dọn dẹp legacy khi logout.
         self.assertNotIn("localStorage.getItem('isAdminAccess')", self.src)
 
-    def test_admin_session_stored_in_sessionstorage(self):
-        self.assertIn("sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY", self.src)
-        self.assertIn("sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY", self.src)
+    def test_admin_credentials_never_stored_or_read_by_dashboard(self):
+        for expression in ("sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY",
+                           "sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY",
+                           "getAdminSessionToken(", "result.adminSession", "refreshHandle",
+                           "document.cookie", "withAdminSession("):
+            self.assertNotIn(expression, self.src)
+        self.assertIn("sessionStorage.removeItem('adminSession')", self.src)
+        self.assertIn("credentials: 'same-origin'", self.src)
 
-    def test_write_actions_attach_admin_session(self):
-        self.assertIn("withAdminSession(", self.src)
-        write_action_count = self.src.count("withAdminSession(")
-        self.assertGreaterEqual(write_action_count, 8, "Phải có ít nhất 8 chỗ đính kèm admin_session cho action ghi dữ liệu")
+    def test_write_actions_use_cookie_adapter_without_retry(self):
+        self.assertIn("if (!PUBLIC_RETRY_ACTIONS.has(action)) maxAttempts = 1", self.src)
+        self.assertIn("adminAuthRequest('admin_session_status')", self.src)
+        self.assertIn("adminAuthRequest('admin_logout')", self.src)
+        self.assertIn("adminAuthRequest('admin_login', {password})", self.src)
+        self.assertNotIn("admin_session:", self.src)
 
     def test_transfer_and_restore_use_only_backend(self):
         self.assertIn('const WEBAPP_URL = "/api/webapp"', self.src)

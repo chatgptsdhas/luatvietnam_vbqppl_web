@@ -53,3 +53,7 @@ delegated session ở `BROWSER_SESSION_PATH`, rồi cài task bằng
    `X-P0-*` từ envelope.
 4. Xác nhận dòng VBQPPL được ghi `Planner Task ID`, URL và trạng thái đồng bộ.
 5. Gọi lại cùng record: không được tạo task Planner thứ hai.
+
+## GD01.4–5 (ứng viên chưa deploy)
+
+Bổ sung cấu hình Vercel `ADMIN_GRAPH_SESSION_ENABLED` (mặc định không bật) và `ADMIN_GRAPH_SESSION_ORIGIN` (chính xác một HTTPS origin, ví dụ domain production hiện tại; preview chỉ dùng origin/workbook thử riêng). Origin phải nằm trong `BACKEND_ALLOWED_ORIGINS`. Không cấu hình service token, signing secret hay Microsoft credential trên Vercel. Khi bật đồng bộ hai phía, proxy gọi credential API nội bộ và đặt cookie HttpOnly host-only; Dashboard mới không giữ token trong JS. Cookie có Max-Age 180 ngày, không gia hạn khi polling, revoke backend theo Graph epoch/logout. Cần nghiệm thu CI và shadow rollout trước khi bật production; giữ cờ tắt trong môi trường hiện hành. Không mở proxy action start/refresh/logout nội bộ cho browser.

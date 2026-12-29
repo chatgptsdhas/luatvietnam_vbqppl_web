@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import time
 from http import HTTPStatus
@@ -92,6 +93,9 @@ class AppsScriptClient:
             parsed.scheme == "https"
             and parsed.hostname == GOOGLE_CONTENTSERVICE_HOST
             and port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+            and not parsed.fragment
         )
 
     @staticmethod
@@ -102,17 +106,19 @@ class AppsScriptClient:
             "Không thể kết nối Google Sheet. Vui lòng thử lại.",
         )
 
-    def _get_contentservice_json(self, location: str) -> dict[str, Any]:
+    def _get_contentservice_json(self, location: str, *,
+                                 timeout: int = WEBAPP_CONTENTSERVICE_TIMEOUT_SECONDS,
+                                 attempts: int = WEBAPP_CONTENTSERVICE_MAX_ATTEMPTS) -> dict[str, Any]:
         """Fetch a signed Apps Script ContentService response without rerunning POST."""
         last_error: Exception | None = None
-        for attempt in range(1, WEBAPP_CONTENTSERVICE_MAX_ATTEMPTS + 1):
+        for attempt in range(1, attempts + 1):
             retryable = False
             try:
                 # Do not follow a second redirect: only the first Location has
                 # been validated as the known Google ContentService host.
                 response = self.http.get(
                     location,
-                    timeout=WEBAPP_CONTENTSERVICE_TIMEOUT_SECONDS,
+                    timeout=timeout,
                     allow_redirects=False,
                 )
                 content_type = str(response.headers.get("Content-Type", "")).lower()
@@ -136,7 +142,7 @@ class AppsScriptClient:
             except requests.RequestException as exc:
                 last_error = exc
                 retryable = True
-            if attempt < WEBAPP_CONTENTSERVICE_MAX_ATTEMPTS and retryable:
+            if attempt < attempts and retryable:
                 time.sleep(0.5 * attempt)
                 continue
             break
@@ -160,32 +166,42 @@ class AppsScriptClient:
 
         last_error: Exception | None = None
         response = None
-        is_admin_login = action == "verify_admin"
+        is_admin_login = action in {"verify_admin", "start_admin_graph_session"}
+        credential_or_write = (bool(admin_session) or action in ADMIN_ACTIONS or is_admin_login
+                               or action in {"refresh_admin_graph_session", "logout_admin_graph_session"})
+        request_timeout = WEBAPP_ADMIN_TIMEOUT_SECONDS if is_admin_login else WEBAPP_TIMEOUT_SECONDS
+        url = env_value("APPS_SCRIPT_WEBAPP_URL")
+        if credential_or_write:
+            try:
+                parsed = urlsplit(url)
+                trusted = (parsed.scheme == "https" and parsed.hostname == "script.google.com"
+                           and parsed.port in (None, 443) and parsed.username is None
+                           and parsed.password is None and not parsed.query and not parsed.fragment
+                           and re.fullmatch(r"/macros/s/[A-Za-z0-9_-]+/exec", parsed.path))
+            except ValueError:
+                trusted = False
+            if not trusted:
+                raise self._unavailable_error()
 
-        request_timeout = (
-            WEBAPP_ADMIN_TIMEOUT_SECONDS
-            if is_admin_login
-            else WEBAPP_TIMEOUT_SECONDS
-        )
-
-        max_attempts = 1 if is_admin_login else WEBAPP_MAX_ATTEMPTS
+        # A credential issuance or mutation may already have committed even if
+        # the response was lost. Never replay its POST automatically.
+        max_attempts = 1 if credential_or_write else WEBAPP_MAX_ATTEMPTS
         for attempt in range(1, max_attempts + 1):
             try:
                 post_options: dict[str, Any] = {
                     "json": body,
                     "timeout": request_timeout,
                 }
-                if is_admin_login:
+                if credential_or_write:
                     post_options["allow_redirects"] = False
-                response = self.http.post(
-                    env_value("APPS_SCRIPT_WEBAPP_URL"),
-                    **post_options,
-                )
-                if is_admin_login and response.status_code in APPS_SCRIPT_REDIRECT_STATUSES:
+                response = self.http.post(url, **post_options)
+                if credential_or_write and response.status_code in APPS_SCRIPT_REDIRECT_STATUSES:
                     location = response.headers.get("Location", "")
-                    if not self._is_allowed_contentservice_redirect(location):
+                    if response.status_code not in (302, 303) or not self._is_allowed_contentservice_redirect(location):
                         raise self._unavailable_error()
-                    return self._get_contentservice_json(location)
+                    if action == "verify_admin":
+                        return self._get_contentservice_json(location)
+                    return self._get_contentservice_json(location, timeout=20 if is_admin_login else 15, attempts=2)
                 if response.ok:
                     data = response.json()
                     if isinstance(data, dict):
@@ -221,11 +237,13 @@ class JsonApiHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # pragma: no cover
         return
 
-    def send_json(self, status: int, payload: dict[str, Any]) -> None:
+    def send_json(self, status: int, payload: dict[str, Any], *, set_cookie: str | None = None) -> None:
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         self.send_response(int(status))
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
+        if set_cookie is not None:
+            self.send_header("Set-Cookie", set_cookie)
         self._set_cors_headers()
         self.end_headers()
         self.wfile.write(encoded)

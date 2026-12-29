@@ -1,6 +1,6 @@
 # GD0 / GD01 — Phiên quản trị WebApp theo vòng đời Microsoft Graph
 
-Trạng thái: ứng viên phát triển, GD01.3 (backend registry và phiên admin; chưa deploy). **Không merge/deploy production.**
+Trạng thái: ứng viên phát triển, GD01.4–5 (cookie Vercel và UI khôi phục phiên; chờ CI, chưa deploy). **Không merge/deploy production.**
 Mốc nguồn: `9067090f383d96d5f769f65016212ece39f59d2a` (PR #26). Apps Script v88 và Vercel/Windows cần xác nhận trên máy vận hành; không coi số phiên bản/HTTP health là bằng chứng Graph đang hoạt động.
 
 ## Phạm vi
@@ -69,6 +69,21 @@ Kiểm thử độc lập: `node tests/test_graph_admin_policy.js`.
 - Proxy hiện tại chặn ba action mới; không chuyển refresh/access response tới JavaScript. Apps Script nhận password/handle trực tiếp qua HTTPS với app token, không dùng service token như quyền admin. GD01.4 phải gọi nội bộ từ proxy, đặt cookie HttpOnly Secure SameSite Strict và không đưa access/refresh ra browser JSON. Stable handle rotation khi gia hạn cookie chưa triển khai; cần cơ chế chịu được lost ACK/concurrent tabs trước khi bổ sung rotation. Bounded browser cookie lifetime khác với vòng đời backend, có thể phải login lại nếu browser xóa/hết hạn cookie. Không dùng localStorage/sessionStorage.
 - Cần review phương án giới hạn 32 phiên, cửa sổ heartbeat 45 phút và policy credential rotation trước khi bật production. Không kích hoạt cờ, không deploy, không đổi secret.
 
-## GD01.4 — kiểm thử / rollout (chưa thực hiện)
+Kết quả nghiệm thu GD01.3: commit `7194ce2e2a06cab46400ebed243069efb8789ad6`, GitHub Actions 52439814539 PASS (78/78 WebApp, 9 nhóm mới GD01.3, 207/209 Python và hai skip Linux đã chạy Windows, 30 assertions policy, 20/20 Script Properties, Windows 24/24 + 19/19).
 
-Kiểm thử Node/Python và browser mock: close/reopen/new tab, reload sau 15 phút, logout và nhiều browser, expired->healthy, network outage, stale heartbeat, report giả/replay/sai thứ tự, lộ hoặc xóa cookie, CSRF, legacy token, service token không thay thế admin, request trễ, quy trình transfer/restore, queue worker không bị ảnh hưởng. Test heartbeat mất mạng lúc expiry rồi recovery; không cố tình hết hạn Graph hoặc tạo/xóa task giả trên production. Chỉ phát hành sau CI và nghiệm thu môi trường thử độc lập. 
+## GD01.4 — cookie Vercel (đã viết mã, chờ CI)
+
+- `api/_admin_cookie.py` quản lý cookie `__Host-has_vbqppl_admin` (HttpOnly, Secure, SameSite=Strict, Path=/, không Domain). Browser chỉ dùng `admin_login`, `admin_session_status`, `admin_logout` và action nghiệp vụ qua /api/webapp. Khi cookie mode bật, legacy verify_admin bị từ chối; các action credential nội bộ, service actions và action không phân loại đều bị chặn. Không chấp nhận admin_session/refresh handle trong JSON từ browser. Chỉ trả status không chứa credential, gọi refresh nội bộ trước mỗi action admin; backend GAS vẫn bắt buộc xác thực v2 dưới ScriptLock.
+- Cấu hình Vercel `ADMIN_GRAPH_SESSION_ENABLED=true`, `ADMIN_GRAPH_SESSION_ORIGIN` là đúng một HTTPS origin đã khai báo trong BACKEND_ALLOWED_ORIGINS, khớp Origin và Host (không tin forwarded host, không chấp nhận thiếu Origin/null/localhost/cross-site). Không thêm secret Vercel. Cookie mode mới phải bật đồng bộ với cờ Apps Script; trước rollout Dashboard mới chỉ đọc nếu cờ tắt. Không expose direct legacy deployment như đường bypass.
+- Chính sách ứng viên: cookie tồn tại tối đa 180 ngày từ login, không rolling Set-Cookie khi polling; handle ổn định theo Graph epoch đã chọn GD01.3. Không tự rotate khi mỗi tab refresh, không thể phục hồi cookie sau logout bằng một status response cũ. Cookie bị xóa/hết hạn/bị trình duyệt giới hạn có thể yêu cầu login lại dù Graph còn khỏe. Cần phê duyệt chính sách 180 ngày và handle dài hạn trước phát hành; rotation an toàn khi concurrent tab/lost ACK và xử lý orphan registry chưa hoàn tất. Revocation vẫn được xác minh tại backend mỗi yêu cầu. Không tuyên bố bảo đảm đăng nhập vô hạn.
+- Logout chỉ xóa cookie khi backend xác nhận SIGNED_OUT; khi ACK không rõ vẫn giữ cookie để có thể thu hồi lại. Status xác nhận Graph reauth sẽ xóa cookie; mất mạng/stale không xóa. Status polling không gia hạn cookie. Các request ghi/login/refresh/logout không retry POST; redirect 302/303 chỉ GET tới host Google ContentService đã kiểm tra; retry GET không chạy lại mutation.
+- Cookie tests dùng HTTP loopback thật + upstream mock, kiểm tra origin/duplicate cookie/không chuyển credential, logout, network/expiry, mutation no-retry. Chưa chạy trình duyệt thật hoặc Vercel thật.
+
+## GD01.5 — Dashboard (đã viết mã, chờ CI)
+
+- Vẫn một HTML tĩnh, không build. Xóa việc đọc/ghi admin token trong web storage; chỉ xóa key legacy khi khởi động. UI khởi động locked, khôi phục bằng /api/webapp admin_session_status, kiểm tra khi focus/online/visible và mỗi 5 phút khi visible. Mất Graph tạm thời khóa quản trị nhưng giữ cookie; quay về tab all khi quyền không xác minh. Login/logout chờ xác nhận; không retry mutation. UI state không phải bằng chứng quyền ghi.
+- Kịch bản Node VM chạy đúng đoạn auth/fetch trích từ Dashboard, kiểm tra khôi phục, outage, login/logout, retry, storage. Các action intro/analytics không có trong switch Apps Script tại baseline; không mở whitelist ghi mới để tránh bypass. Cần rà soát chức năng đó ngoài GD01. Không đổi I/J hoặc cleanup trong GD01.
+
+## GD01.6/7 — kiểm thử / rollout (chưa nghiệm thu)
+
+Kiểm thử CI exact commit, sau đó staging riêng gồm Apps Script/workbook/Vercel preview và Windows an toàn; cookie thật sau reload/new tab/close-reopen, Origin/CSRF, expired/offline recovery, concurrency, logout mất ACK, no blind mutation retry, public read/service pipeline/queue transfer/restore. Nghiệm thu monitor 3 phút trên Windows thực. Rà soát giới hạn 32 phiên, 180 ngày cookie, rotation/orphan, backup quyền hạn chế và rollback trước kích hoạt. Không thử bằng tạo/xóa task giả production. Không merge/deploy nếu chưa đạt điều kiện. 

@@ -3035,7 +3035,7 @@
 
     function isWebAppJsonResponse(response) {
         const contentType = (response.headers.get('Content-Type') || '').toLowerCase();
-        return response.ok && contentType.includes('application/json');
+        return contentType.includes('application/json');
     }
 
     // Vercel gọi Apps Script ở server-side. Retry ở UI vẫn giữ lại cho lỗi mạng tạm thời,
@@ -3047,12 +3047,22 @@
     ) {
         let lastError = null;
         let lastResponse = null;
+        if (url === WEBAPP_URL) {
+            let action = '';
+            try { action = JSON.parse(options.body || '{}').action; } catch (_) {}
+            // Retry only known public reads. Never replay a mutation/login/logout
+            // after an uncertain response, including a non-JSON gateway failure.
+            if (!PUBLIC_RETRY_ACTIONS.has(action)) maxAttempts = 1;
+        }
         // Apps Script từng yêu cầu text/plain để tránh preflight CORS. API Vercel
         // cùng origin nhận JSON chuẩn; chuyển tập trung tại đây để các call site cũ
         // không còn gửi Content-Type text/plain sang backend mới.
         const requestOptions = (url === WEBAPP_URL)
             ? Object.assign({}, options, {
-                headers: Object.assign({}, (options && options.headers) || {}, { 'Content-Type': 'application/json' })
+                headers: Object.assign({}, (options && options.headers) || {}, { 'Content-Type': 'application/json' }),
+                credentials: 'same-origin',
+                cache: 'no-store',
+                redirect: 'error'
             })
             : options;
 
@@ -3082,46 +3092,80 @@
         throw lastError || new Error('Không kết nối được Apps Script.');
     }
 
-    // ===== P0 security hardening: admin session (sessionStorage, KHÔNG dùng localStorage) =====
-    // localStorage.isAdminAccess === 'true' KHÔNG còn là bằng chứng quyền admin — chỉ là cờ UI.
-    // Quyền admin thật được backend (apps_script/WebApp.js requireAdminSession_) xác minh bằng
-    // admin_session (session đã ký HMAC, TTL ngắn) đính kèm mọi request ghi dữ liệu.
-    const ADMIN_SESSION_STORAGE_KEY = 'adminSession';
-    const LEGACY_ADMIN_LOCALSTORAGE_KEYS = ['isAdminAccess', 'adminSessionToken'];
+    // ===== GD01 cookie session: only non-secret UI state exists in JavaScript =====
+    const PUBLIC_RETRY_ACTIONS = new Set([
+        'get_pending_records', 'get_irrelevant_records', 'get_expired_records',
+        'get_transferred_records', 'get_all_records', 'get_incoming_documents'
+    ]);
+    const ADMIN_TABS = new Set(['pending', 'irrelevant', 'reports', 'transferred', 'analytics']);
+    let adminUiState = 'CHECKING';
+    let adminOperationBusy = false;
+    let adminStatusInFlight = null;
+    let adminStatusGeneration = 0;
 
-    function getAdminSessionToken() {
-        try { return sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY) || ''; }
-        catch (e) { return ''; }
-    }
-
-    function isAdminLoggedIn() {
-        return Boolean(getAdminSessionToken());
-    }
-
-    function setAdminSession(sessionToken) {
-        try { sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY, sessionToken || ''); } catch (e) {}
-    }
-
-    function clearAdminSession() {
-        try { sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY); } catch (e) {}
-        // Dọn key admin cũ (P0 trước đây) khỏi localStorage — không còn dùng để xác thực nữa.
-        LEGACY_ADMIN_LOCALSTORAGE_KEYS.forEach(function(key) {
-            try { localStorage.removeItem(key); } catch (e) {}
+    function clearLegacyAdminStorage() {
+        // Migration only: delete old credentials; never read or write them.
+        try { sessionStorage.removeItem('adminSession'); } catch (_) {}
+        ['isAdminAccess', 'adminSessionToken', 'adminSession'].forEach(key => {
+            try { localStorage.removeItem(key); } catch (_) {}
         });
     }
 
-    // Đính kèm admin_session vào body request ghi dữ liệu (transfer_record, update_record...).
-    function withAdminSession(bodyObj) {
-        return Object.assign({}, bodyObj, { admin_session: getAdminSessionToken() });
+    function isAdminLoggedIn() {
+        return adminUiState === 'ACTIVE';
     }
 
-    // Gọi sau khi nhận response từ WebApp: nếu backend từ chối vì session admin hết hạn/không hợp
-    // lệ, xóa session cục bộ + đóng giao diện admin + yêu cầu đăng nhập lại (không tự đoán lý do).
+    function setAdminUiState(state) {
+        adminUiState = state;
+        checkAuthStatus();
+        if (!isAdminLoggedIn() && ADMIN_TABS.has(currentTab)) switchTab('all');
+    }
+
+    async function adminAuthRequest(action, payload = {}) {
+        const response = await fetchWebApp(WEBAPP_URL, {
+            method: 'POST',
+            body: JSON.stringify({action, payload})
+        }, 1);
+        return response.json();
+    }
+
+    function invalidateAdminStatus() {
+        adminStatusGeneration++;
+    }
+
+    function refreshAdminUiStatus() {
+        if (adminOperationBusy) return Promise.resolve(adminUiState);
+        if (adminStatusInFlight) return adminStatusInFlight;
+        const generation = adminStatusGeneration;
+        adminStatusInFlight = (async () => {
+            try {
+                const result = await adminAuthRequest('admin_session_status');
+                if (generation !== adminStatusGeneration) return adminUiState;
+                if (result.ok === true && result.status === 'ACTIVE') setAdminUiState('ACTIVE');
+                else if (result.ok === true && result.status === 'SIGNED_OUT') setAdminUiState('SIGNED_OUT');
+                else if (result.error === 'ADMIN_GRAPH_REAUTH_REQUIRED') setAdminUiState('REAUTH_REQUIRED');
+                else setAdminUiState('TEMPORARILY_UNAVAILABLE');
+            } catch (_) {
+                if (generation === adminStatusGeneration) setAdminUiState('CHECK_UNAVAILABLE');
+            }
+            return adminUiState;
+        })().finally(() => { adminStatusInFlight = null; });
+        return adminStatusInFlight;
+    }
+
     function handleAdminSessionResponse(result) {
-        if (result && result.ok === false && result.error === 'ADMIN_SESSION_REQUIRED') {
-            clearAdminSession();
-            if (typeof checkAuthStatus === 'function') { try { checkAuthStatus(); } catch (e) {} }
-            showToast('Phiên quản trị đã hết hạn', 'Vui lòng đăng nhập lại để tiếp tục thao tác.', 'warning');
+        if (!result || result.ok !== false) return false;
+        if (result.error === 'ADMIN_GRAPH_REAUTH_REQUIRED' || result.error === 'ADMIN_SESSION_REQUIRED') {
+            invalidateAdminStatus();
+            setAdminUiState('REAUTH_REQUIRED');
+            showToast('Phiên quản trị chưa hợp lệ', 'Vui lòng kiểm tra phiên hoặc đăng nhập lại.', 'warning');
+            return true;
+        }
+        if (['ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE', 'ADMIN_GRAPH_SESSION_DISABLED',
+             'ADMIN_CLIENT_UPGRADE_REQUIRED', 'APPS_SCRIPT_UNAVAILABLE'].includes(result.error)) {
+            invalidateAdminStatus();
+            setAdminUiState('TEMPORARILY_UNAVAILABLE');
+            showToast('Tạm gián đoạn quyền quản trị', 'Chưa xác minh được phiên hoặc kết quả thao tác. Vui lòng kiểm tra lại trước khi thực hiện tiếp.', 'warning');
             return true;
         }
         return false;
@@ -3345,9 +3389,19 @@
     const defaultPageSubtitle = pageSubtitle ? pageSubtitle.textContent : '';
 
     window.onload = () => {
-        checkAuthStatus(); // Khôi phục trạng thái đăng nhập sau khi reload trang
-        switchTab('all'); // Gọi hàm switchTab để đồng bộ toàn bộ giao diện và dữ liệu
+        clearLegacyAdminStorage();
+        checkAuthStatus();
+        switchTab('all');
+        void refreshAdminUiStatus();
     };
+    window.addEventListener('focus', () => { void refreshAdminUiStatus(); });
+    window.addEventListener('online', () => { void refreshAdminUiStatus(); });
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') void refreshAdminUiStatus();
+    });
+    setInterval(() => {
+        if (document.visibilityState === 'visible') void refreshAdminUiStatus();
+    }, 5 * 60 * 1000);
 
     function getBadgeClass(type) {
         const t = String(type || '').toLowerCase();
@@ -6668,7 +6722,7 @@
             const response = await fetchWebApp(WEBAPP_URL, {
                 method: "POST",
                 headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify(withAdminSession({ token: TOKEN, action: "update_record", payload: { row_number: rowNum, updates: updates } }))
+                body: JSON.stringify({ token: TOKEN, action: "update_record", payload: { row_number: rowNum, updates: updates } })
             });
 
             const result = await response.json();
@@ -6710,15 +6764,15 @@
         const response = await fetchWebApp(WEBAPP_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(withAdminSession({
+            body: JSON.stringify({
                 token: TOKEN,
                 action: 'transfer_record',
                 payload: { row_number: rowNumber }
-            }))
+            })
         });
         const result = await response.json();
         if (handleAdminSessionResponse(result)) {
-            throw new Error('Phiên quản trị đã hết hạn, vui lòng đăng nhập lại.');
+            throw new Error('Chưa xác minh được quyền quản trị. Vui lòng kiểm tra phiên.');
         }
         return result;
     }
@@ -6795,14 +6849,14 @@
             const response = await fetchWebApp(WEBAPP_URL, {
                 method: "POST",
                 headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify(withAdminSession({
+                body: JSON.stringify({
                     token: TOKEN,
                     action: "update_record",
                     payload: {
                         row_number: rowNumber,
                         updates: { "Trạng thái duyệt": "Chờ kiểm tra", "Trạng thái xử lý": "Chờ kiểm tra" }
                     }
-                }))
+                })
             });
 
             const result = await response.json();
@@ -6840,9 +6894,9 @@
             const response = await fetchWebApp(WEBAPP_URL, {
                 method: "POST",
                 headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify(withAdminSession({
+                body: JSON.stringify({
                     token: TOKEN, action: "update_record", payload: { row_number: rowNumber, updates: { "Trạng thái duyệt": "Không liên quan" } }
-                }))
+                })
             });
 
             const result = await response.json();
@@ -6874,9 +6928,9 @@
             const response = await fetchWebApp(WEBAPP_URL, {
                 method: "POST",
                 headers: { "Content-Type": "text/plain;charset=utf-8" },
-                body: JSON.stringify(withAdminSession({
+                body: JSON.stringify({
                     token: TOKEN, action: "update_record", payload: { row_number: rowNumber, updates: restoreUpdates }
-                }))
+                })
             });
 
             const result = await response.json();
@@ -6920,7 +6974,7 @@
         const response = await fetchWebApp(WEBAPP_URL, {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify(withAdminSession({
+            body: JSON.stringify({
                 token: TOKEN,
                 action: 'restore_transferred_record',
                 payload: {
@@ -6932,7 +6986,7 @@
                     restore_version: row.planner_restore_version,
                     restore_request_id: crypto.randomUUID()
                 }
-            }))
+            })
         });
         const result = await response.json();
         handleAdminSessionResponse(result);
@@ -7113,10 +7167,14 @@
                 const response = await fetchWebApp(WEBAPP_URL, {
                     method: 'POST',
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                    body: JSON.stringify(withAdminSession({ token: TOKEN, action: 'update_record', payload: { row_number: rowNum, updates: { 'Trạng thái duyệt': 'Không liên quan' } } }))
+                    body: JSON.stringify({ token: TOKEN, action: 'update_record', payload: { row_number: rowNum, updates: { 'Trạng thái duyệt': 'Không liên quan' } } })
                 });
                 const result = await response.json();
-                if (handleAdminSessionResponse(result)) return;
+                if (handleAdminSessionResponse(result)) {
+                    showBatchProgress('');
+                    setBatchButtonsDisabled(false);
+                    return;
+                }
                 if (result.ok) {
                     success++;
                     removeRowFromUI(rowNum);
@@ -7879,32 +7937,53 @@
         if (countEle) countEle.innerText = `${filteredData.length} văn bản`;
     }
     // 1. Hàm Toggle
-function toggleAuth() {
-    console.log("Bước 1: Đã bấm nút Đăng nhập ở menu");
-
-    const isAdmin = isAdminLoggedIn();
-
-    if (isAdmin) {
-        if (confirm("Bạn có chắc chắn muốn đăng xuất?")) {
-            clearAdminSession();
-            checkAuthStatus();
-            switchTab('all');
-        }
+async function toggleAuth() {
+    if (adminOperationBusy) return;
+    if (adminUiState === 'ACTIVE') {
+        if (confirm("Bạn có chắc chắn muốn đăng xuất?")) await logoutAdmin();
         return;
     }
+    const state = await refreshAdminUiStatus();
+    if (state === 'ACTIVE') return;
+    if (state === 'SIGNED_OUT' || state === 'REAUTH_REQUIRED') {
+        openLoginModal();
+        return;
+    }
+    // An outage is not a logout. Allow deliberate revocation even while paused.
+    if (confirm('Chưa xác minh được phiên quản trị. Bạn muốn gửi yêu cầu đăng xuất phiên hiện tại không?')) {
+        await logoutAdmin();
+    }
+}
 
-    openLoginModal();
+async function logoutAdmin() {
+    if (adminOperationBusy) return;
+    adminOperationBusy = true;
+    invalidateAdminStatus();
+    checkAuthStatus();
+    try {
+        const result = await adminAuthRequest('admin_logout');
+        if (result.ok === true && result.status === 'SIGNED_OUT') {
+            clearLegacyAdminStorage();
+            setAdminUiState('SIGNED_OUT');
+            switchTab('all');
+            showToast('Đã đăng xuất', 'Phiên quản trị đã kết thúc.', 'success');
+        } else {
+            setAdminUiState('TEMPORARILY_UNAVAILABLE');
+            showToast('Chưa xác nhận đăng xuất', 'Vui lòng thử đăng xuất lại; phiên chưa được xác nhận thu hồi.', 'warning');
+        }
+    } catch (_) {
+        setAdminUiState('TEMPORARILY_UNAVAILABLE');
+        showToast('Chưa xác nhận đăng xuất', 'Không kết nối được backend. Vui lòng thử lại.', 'warning');
+    } finally {
+        adminOperationBusy = false;
+        checkAuthStatus();
+    }
 }
 
 function openLoginModal() {
     const modal = document.getElementById('loginModal');
     const input = document.getElementById('adminPasswordInput');
-
-    if (!modal || !input) {
-        alert("Không tìm thấy khung đăng nhập.");
-        return;
-    }
-
+    if (!modal || !input) return;
     modal.style.display = 'flex';
     input.value = '';
     setTimeout(() => input.focus(), 50);
@@ -7913,77 +7992,51 @@ function openLoginModal() {
 function closeLoginModal() {
     const modal = document.getElementById('loginModal');
     const input = document.getElementById('adminPasswordInput');
-
     if (modal) modal.style.display = 'none';
     if (input) input.value = '';
-
     checkAuthStatus();
 }
 
 async function submitLogin() {
-    console.log("Bước 3: Đã bấm OK trong bảng đăng nhập");
-
+    if (adminOperationBusy) return;
     const input = document.getElementById('adminPasswordInput');
-    const authText = document.getElementById('authText');
-
-    if (!input) {
-        alert("Không tìm thấy ô nhập mật khẩu.");
+    const btn = document.getElementById('btnAdminLogin');
+    if (!input || !input.value) {
+        alert('Vui lòng nhập mật khẩu!');
+        if (input) input.focus();
         return;
     }
-
-    const inputPass = input.value.trim();
-
-    if (!inputPass) {
-        alert("Vui lòng nhập mật khẩu!");
-        input.focus();
-        return;
-    }
-
-    if (authText) authText.innerText = "Đang xác thực...";
-
+    adminOperationBusy = true;
+    invalidateAdminStatus();
+    if (btn) btn.disabled = true;
+    checkAuthStatus();
     try {
-        const response = await fetchWebApp(WEBAPP_URL, {
-            method: "POST",
-            headers: {
-                "Content-Type": "text/plain;charset=utf-8"
-            },
-            body: JSON.stringify({
-                token: TOKEN,
-                action: "verify_admin",
-                payload: {
-                    password: inputPass
-                }
-            })
-        }, 1);
-
-        const result = await response.json();
-        // P0: KHÔNG log adminSession/token ra console — chỉ log kết quả ok/error đã redact.
-        console.log("Kết quả xác thực:", { ok: result.ok, error: result.error, correlationId: result.correlationId });
-
-        if (result.ok && result.adminSession) {
-            setAdminSession(result.adminSession);
-
+        const password = input.value;
+        input.value = '';
+        const result = await adminAuthRequest('admin_login', {password});
+        if (result.ok === true && result.status === 'ACTIVE') {
+            setAdminUiState('ACTIVE');
             closeLoginModal();
-            checkAuthStatus();
-
-            showToast("Đăng nhập thành công", "Bạn đã mở quyền quản trị viên.", "success");
-
-            // Sau khi đăng nhập, tự chuyển sang tab cần xử lý
+            showToast('Đăng nhập thành công', 'Đã xác minh quyền quản trị viên.', 'success');
             switchTab('pending');
             return;
         }
-
-        alert("Sai mật khẩu quản trị viên.");
-        input.value = '';
-        input.focus();
-
-    } catch (e) {
-        console.error("Lỗi xác thực:", e);
-        alert(
-            'Không thể hoàn tất xác thực trong thời gian cho phép. ' +
-            'Vui lòng thử lại sau ít phút; nếu lỗi tiếp diễn, liên hệ quản trị viên.'
-        );
+        if (result.error === 'ADMIN_LOGIN_FAILED') {
+            setAdminUiState('SIGNED_OUT');
+            alert('Sai mật khẩu quản trị viên.');
+            input.focus();
+        } else {
+            setAdminUiState('TEMPORARILY_UNAVAILABLE');
+            closeLoginModal();
+            showToast('Chưa xác nhận đăng nhập', result.message || 'Vui lòng kiểm tra lại phiên trước khi đăng nhập tiếp.', 'warning');
+        }
+    } catch (_) {
+        setAdminUiState('CHECK_UNAVAILABLE');
+        closeLoginModal();
+        showToast('Chưa xác nhận đăng nhập', 'Vui lòng kiểm tra lại trạng thái phiên.', 'warning');
     } finally {
+        adminOperationBusy = false;
+        if (btn) btn.disabled = false;
         checkAuthStatus();
     }
 }
@@ -7993,19 +8046,20 @@ function checkAuthStatus() {
     const adminElements = document.querySelectorAll('.admin-only');
     const authText = document.getElementById('authText');
     const authIcon = document.getElementById('authIcon');
-
-    if (isAdmin) {
-        adminElements.forEach(el => el.classList.remove('locked'));
-
-        if (authText) authText.innerText = 'Đăng xuất';
-        if (authIcon) authIcon.className = 'fa-solid fa-sign-out-alt';
-    } else {
-        adminElements.forEach(el => el.classList.add('locked'));
-        toggleReportCustomizeMode(false);
-
-        if (authText) authText.innerText = 'Đăng nhập';
-        if (authIcon) authIcon.className = 'fa-solid fa-user-lock';
-    }
+    const authBtn = document.getElementById('authBtn');
+    if (authBtn) authBtn.disabled = adminOperationBusy;
+    adminElements.forEach(el => el.classList.toggle('locked', !isAdmin));
+    if (!isAdmin) toggleReportCustomizeMode(false);
+    const labels = {
+        CHECKING: 'Đang kiểm tra phiên',
+        ACTIVE: 'Đăng xuất',
+        SIGNED_OUT: 'Đăng nhập',
+        REAUTH_REQUIRED: 'Đăng nhập lại',
+        TEMPORARILY_UNAVAILABLE: 'Kiểm tra phiên',
+        CHECK_UNAVAILABLE: 'Kiểm tra phiên'
+    };
+    if (authText) authText.innerText = adminOperationBusy ? 'Đang xác thực...' : (labels[adminUiState] || 'Kiểm tra phiên');
+    if (authIcon) authIcon.className = isAdmin ? 'fa-solid fa-sign-out-alt' : 'fa-solid fa-user-lock';
 }
 
 // ===================================================================
@@ -8863,7 +8917,7 @@ async function saveIntroContent() {
         danhSachBoPhanDaChon = parseBoPhanDaChon(chuoiBoPhan);
         capNhatGiaoDienBoPhan();
     }
-    // Khôi phục trạng thái đăng nhập ngay khi script chạy xong
+    // Khóa UI cho đến khi backend xác minh cookie.
     checkAuthStatus();
 </script>
 <script>
@@ -9116,7 +9170,7 @@ function _renderDocviewAnalytics(data) {
         
         <div style="display: flex; justify-content: flex-end; gap: 10px;">
             <button onclick="closeLoginModal()" style="padding: 8px 16px; border: 1px solid #cbd5e0; background: white; border-radius: 6px; cursor: pointer;">Hủy</button>
-            <button onclick="submitLogin()" style="padding: 8px 16px; border: none; background: #1a73e8; color: white; border-radius: 6px; cursor: pointer; font-weight: 500;">OK</button>
+            <button id="btnAdminLogin" onclick="submitLogin()" style="padding: 8px 16px; border: none; background: #1a73e8; color: white; border-radius: 6px; cursor: pointer; font-weight: 500;">OK</button>
         </div>
     </div>
 </div>

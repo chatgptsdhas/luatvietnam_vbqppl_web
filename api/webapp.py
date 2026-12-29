@@ -28,6 +28,10 @@ from _planner_backend import (
     correlation_id,
     error_payload,
 )
+from _admin_cookie import (
+    BROWSER_AUTH_ACTIONS, INTERNAL_AUTH_ACTIONS, PUBLIC_READ_ACTIONS,
+    cookie_action, cookie_mode, reject_credential_fields,
+)
 
 
 class handler(JsonApiHandler):
@@ -46,12 +50,29 @@ class handler(JsonApiHandler):
 
             # GD01.3 internal credential responses must not be forwarded to JS.
             # GD01.4 will add dedicated cookie-aware routes, not unblocking this pass-through.
-            if action in {"start_admin_graph_session", "refresh_admin_graph_session", "logout_admin_graph_session"}:
+            if action in INTERNAL_AUTH_ACTIONS:
                 raise ApiProblem(HTTPStatus.FORBIDDEN, "ACTION_NOT_ALLOWED", "Action này không được gọi từ trình duyệt.")
 
             payload = request.get("payload") or {}
             if not isinstance(payload, dict):
                 raise ApiProblem(HTTPStatus.BAD_REQUEST, "INVALID_PAYLOAD", "payload phải là JSON object.")
+            if cookie_mode():
+                if action == "verify_admin":
+                    raise ApiProblem(HTTPStatus.CONFLICT, "ADMIN_CLIENT_UPGRADE_REQUIRED", "Vui lòng tải lại Dashboard.")
+                if action in BROWSER_AUTH_ACTIONS or action in ADMIN_ACTIONS:
+                    status, result, cookie = cookie_action(AppsScriptClient(), self.headers, action, request, payload)
+                    result["correlationId"] = request_id
+                    if cookie is not None:
+                        self.send_json(status, result, set_cookie=cookie)
+                    else:
+                        self.send_json(status, result)
+                    return
+                # No new or unclassified write action can bypass cookie auth.
+                if action not in PUBLIC_READ_ACTIONS:
+                    raise ApiProblem(HTTPStatus.FORBIDDEN, "ACTION_NOT_ALLOWED", "Action chưa được hỗ trợ.")
+                reject_credential_fields(request)
+            elif action in BROWSER_AUTH_ACTIONS:
+                raise ApiProblem(HTTPStatus.SERVICE_UNAVAILABLE, "ADMIN_GRAPH_SESSION_DISABLED", "Chưa bật cơ chế phiên quản trị mới.")
             admin_session = clean_text(request.get("admin_session"))
             if action in ADMIN_ACTIONS and not admin_session:
                 raise ApiProblem(HTTPStatus.UNAUTHORIZED, "ADMIN_SESSION_REQUIRED", "Vui lòng đăng nhập quản trị viên.")
