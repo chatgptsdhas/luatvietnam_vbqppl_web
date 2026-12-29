@@ -97,6 +97,8 @@ jobs:
         run: |
           Get-Command powershell.exe -ErrorAction Stop | Out-Null
           node --version
+          python -c "from zoneinfo import ZoneInfo; print(ZoneInfo('Asia/Ho_Chi_Minh'))"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Graph heartbeat fixtures and actual Windows wrapper
         shell: powershell
         run: |

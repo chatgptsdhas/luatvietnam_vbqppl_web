@@ -4,3 +4,5 @@ beautifulsoup4
 lxml
 requests
 msal
+# Windows has no system IANA database for zoneinfo (Asia/Ho_Chi_Minh).
+tzdata; sys_platform == "win32"
