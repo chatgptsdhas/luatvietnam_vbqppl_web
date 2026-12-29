@@ -21,6 +21,7 @@ function makeBrowser() {
     let failures = 0;
     const context = vm.createContext({
         Set, Promise, JSON, Error, console,
+        navigator: {locks: {request: (_name, _options, send) => send()}},
         currentTab: 'all',
         sessionStorage: {removeItem: key => removed.push(key), getItem() {throw Error('Credential read');}, setItem() {throw Error('Credential write');}},
         localStorage: {removeItem: key => removed.push(key), getItem() {throw Error('Credential read');}, setItem() {throw Error('Credential write');}},
@@ -80,6 +81,11 @@ function makeBrowser() {
     await b.ctx.logoutAdmin();
     assert.equal(b.ctx.isAdminLoggedIn(), false);
     assert.equal(b.notices.at(-1)[0], 'Chưa xác nhận đăng xuất');
+    const pendingCount = b.requests.length;
+    b.respond({ok: true, status: 'ACTIVE'});
+    await b.ctx.refreshAdminUiStatus();
+    assert.equal(b.requests.length, pendingCount, 'Do not silently resume while logout is unconfirmed');
+    assert.equal(b.ctx.isAdminLoggedIn(), false);
     b.respond({ok: true, status: 'SIGNED_OUT'});
     await b.ctx.logoutAdmin();
     assert.equal(b.notices.at(-1)[0], 'Đã đăng xuất');

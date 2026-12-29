@@ -3100,6 +3100,7 @@
     const ADMIN_TABS = new Set(['pending', 'irrelevant', 'reports', 'transferred', 'analytics']);
     let adminUiState = 'CHECKING';
     let adminOperationBusy = false;
+    let adminLogoutPending = false;
     let adminStatusInFlight = null;
     let adminStatusGeneration = 0;
 
@@ -3122,11 +3123,22 @@
     }
 
     async function adminAuthRequest(action, payload = {}) {
-        const response = await fetchWebApp(WEBAPP_URL, {
-            method: 'POST',
-            body: JSON.stringify({action, payload})
-        }, 1);
-        return response.json();
+        const send = async () => {
+            const response = await fetchWebApp(WEBAPP_URL, {
+                method: 'POST',
+                body: JSON.stringify({action, payload})
+            }, 1);
+            return response.json();
+        };
+        if (action === 'admin_login' || action === 'admin_logout') {
+            // Serialize cookie changes across tabs. Status never sets a cookie.
+            if (!navigator.locks || typeof navigator.locks.request !== 'function') {
+                return {ok: false, error: 'ADMIN_BROWSER_UPGRADE_REQUIRED',
+                    message: 'Vui lòng dùng trình duyệt hỗ trợ Web Locks (Chrome/Edge phiên bản mới).'};
+            }
+            return navigator.locks.request('has-vbqppl-admin-cookie-v1', {mode: 'exclusive'}, send);
+        }
+        return send();
     }
 
     function invalidateAdminStatus() {
@@ -3134,7 +3146,7 @@
     }
 
     function refreshAdminUiStatus() {
-        if (adminOperationBusy) return Promise.resolve(adminUiState);
+        if (adminOperationBusy || adminLogoutPending) return Promise.resolve(adminUiState);
         if (adminStatusInFlight) return adminStatusInFlight;
         const generation = adminStatusGeneration;
         adminStatusInFlight = (async () => {
@@ -7111,6 +7123,10 @@
         const errors = [];
 
         for (let i = 0; i < rowNumbers.length; i++) {
+            if (!isAdminLoggedIn()) {
+                errors.push('Dừng xử lý: quyền quản trị chưa được xác minh. Các dòng còn lại chưa gửi.');
+                break;
+            }
             const rowNum = rowNumbers[i];
             showBatchProgress(`Đang xử lý ${i + 1}/${rowNumbers.length}...`);
             const rowData = currentRecords.find(r => r._rowNumber === rowNum);
@@ -7159,6 +7175,10 @@
         const errors = [];
 
         for (let i = 0; i < rowNumbers.length; i++) {
+            if (!isAdminLoggedIn()) {
+                errors.push('Dừng xử lý: quyền quản trị chưa được xác minh. Các dòng còn lại chưa gửi.');
+                break;
+            }
             const rowNum = rowNumbers[i];
             showBatchProgress(`Đang xử lý ${i + 1}/${rowNumbers.length}...`);
             const rowData = currentRecords.find(r => r._rowNumber === rowNum);
@@ -7210,6 +7230,10 @@
         const errors = [];
 
         for (let i = 0; i < rowNumbers.length; i++) {
+            if (!isAdminLoggedIn()) {
+                errors.push('Dừng xử lý: quyền quản trị chưa được xác minh. Các dòng còn lại chưa gửi.');
+                break;
+            }
             const rowNum = rowNumbers[i];
             showBatchProgress(`Đang xử lý ${i + 1}/${rowNumbers.length}...`);
             const rowData = currentRecords.find(r => r._rowNumber === rowNum);
@@ -7939,6 +7963,10 @@
     // 1. Hàm Toggle
 async function toggleAuth() {
     if (adminOperationBusy) return;
+    if (adminLogoutPending) {
+        await logoutAdmin();
+        return;
+    }
     if (adminUiState === 'ACTIVE') {
         if (confirm("Bạn có chắc chắn muốn đăng xuất?")) await logoutAdmin();
         return;
@@ -7958,11 +7986,13 @@ async function toggleAuth() {
 async function logoutAdmin() {
     if (adminOperationBusy) return;
     adminOperationBusy = true;
+    adminLogoutPending = true;
     invalidateAdminStatus();
-    checkAuthStatus();
+    setAdminUiState('TEMPORARILY_UNAVAILABLE');
     try {
         const result = await adminAuthRequest('admin_logout');
         if (result.ok === true && result.status === 'SIGNED_OUT') {
+            adminLogoutPending = false;
             clearLegacyAdminStorage();
             setAdminUiState('SIGNED_OUT');
             switchTab('all');
@@ -7998,7 +8028,7 @@ function closeLoginModal() {
 }
 
 async function submitLogin() {
-    if (adminOperationBusy) return;
+    if (adminOperationBusy || adminLogoutPending) return;
     const input = document.getElementById('adminPasswordInput');
     const btn = document.getElementById('btnAdminLogin');
     if (!input || !input.value) {
@@ -8058,7 +8088,8 @@ function checkAuthStatus() {
         TEMPORARILY_UNAVAILABLE: 'Kiểm tra phiên',
         CHECK_UNAVAILABLE: 'Kiểm tra phiên'
     };
-    if (authText) authText.innerText = adminOperationBusy ? 'Đang xác thực...' : (labels[adminUiState] || 'Kiểm tra phiên');
+    if (authText) authText.innerText = adminOperationBusy ? 'Đang xác thực...' :
+        adminLogoutPending ? 'Thử đăng xuất lại' : (labels[adminUiState] || 'Kiểm tra phiên');
     if (authIcon) authIcon.className = isAdmin ? 'fa-solid fa-sign-out-alt' : 'fa-solid fa-user-lock';
 }
 

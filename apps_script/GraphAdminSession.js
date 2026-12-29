@@ -5,6 +5,9 @@ const GRAPH_ADMIN_SESSION_REGISTRY_ = 'ADMIN_GRAPH_SESSION_REGISTRY_V1';
 const GRAPH_ADMIN_SESSION_ACTIVATED_ = 'ADMIN_GRAPH_SESSION_ACTIVATED_V1';
 const GRAPH_ADMIN_SESSION_LIMIT_ = 32;
 const GRAPH_ADMIN_ACCESS_MAX_TTL_ = 900;
+// Match the explicit 180-day browser cookie ceiling; orphan handles must not
+// retain authority indefinitely. Candidate policy, review before production.
+const GRAPH_ADMIN_REFRESH_MAX_AGE_MS_ = 180 * 86400000;
 const GRAPH_ADMIN_AUTH_ACTIONS_ = Object.freeze([
   'verify_admin', 'start_admin_graph_session', 'refresh_admin_graph_session', 'logout_admin_graph_session'
 ]);
@@ -156,6 +159,10 @@ function graphAdminDecodeAccess_(token, now) {
   return value;
 }
 
+function graphAdminEntryActive_(entry, now) {
+  return !!entry && now >= entry.createdAt && now - entry.createdAt < GRAPH_ADMIN_REFRESH_MAX_AGE_MS_;
+}
+
 function graphAdminRequireRegistryBinding_(registry) {
   if (!registry || !constantTimeEquals_(registry.binding, graphAdminBinding_())) {
     throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
@@ -171,7 +178,8 @@ function requireGraphAdminAccess_(request) {
   const access = graphAdminDecodeAccess_(request && request.admin_session, now);
   const registry = graphAdminReadRegistry_();
   graphAdminRequireRegistryBinding_(registry);
-  if (registry.epoch !== access.epoch || !registry.sessions.some(entry => entry.id === access.sid)) {
+  if (registry.epoch !== access.epoch ||
+      !registry.sessions.some(entry => entry.id === access.sid && graphAdminEntryActive_(entry, now))) {
     throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
   }
   graphAdminRequireHealthy_(graphAdminCurrentState_(), access.epoch, now);
@@ -203,6 +211,8 @@ function graphAdminStartSession_(payload) {
     if (!registry || registry.epoch !== state.adminEpoch || !constantTimeEquals_(registry.binding, binding)) {
       registry = {v: 1, epoch: state.adminEpoch, binding, sessions: []};
     }
+    // Prune only expired entries; no eviction of still-valid sessions.
+    registry.sessions = registry.sessions.filter(entry => now - entry.createdAt < GRAPH_ADMIN_REFRESH_MAX_AGE_MS_);
     if (registry.sessions.length >= GRAPH_ADMIN_SESSION_LIMIT_) throw graphAdminError_('ADMIN_GRAPH_SESSION_LIMIT');
     const id = Utilities.getUuid();
     // Derive a 256-bit bearer from the existing high-entropy signing secret
@@ -231,8 +241,8 @@ function graphAdminRefreshSession_(payload) {
     const registry = graphAdminReadRegistry_();
     graphAdminRequireRegistryBinding_(registry);
     const entry = registry.sessions.find(item => constantTimeEquals_(item.digest, digest));
-    if (!entry) throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
     const now = Date.now();
+    if (!graphAdminEntryActive_(entry, now)) throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
     graphAdminRequireHealthy_(graphAdminCurrentState_(), registry.epoch, now);
     // Stable refresh handle: safe concurrent tabs and lost ACK. Short access
     // credentials renew, but the refresh handle is not returned or extended
@@ -255,5 +265,20 @@ function graphAdminLogoutSession_(payload) {
       }
     }
     return {ok: true, status: 'SIGNED_OUT'};
+  });
+}
+
+
+/** Editor-only emergency operation; never an HTTP action. Keeps activation
+ * marker and credential binding. Corrupt registry is not silently replaced.
+ */
+function revokeAllGraphAdminSessions() {
+  return graphAdminWithLock_(function() {
+    const registry = graphAdminReadRegistry_();
+    if (!registry) return {ok: true, revoked: 0};
+    const count = registry.sessions.length;
+    registry.sessions = [];
+    graphAdminWriteRegistry_(registry);
+    return {ok: true, revoked: count};
   });
 }

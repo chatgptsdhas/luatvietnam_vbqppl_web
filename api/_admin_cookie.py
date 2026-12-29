@@ -90,20 +90,19 @@ def cookie_header(value=None):
             "Secure; HttpOnly; SameSite=Strict")
 
 
-def auth_failure(result, *, reauth_clear=False):
+def auth_failure(result):
     code = result.get("error") if isinstance(result, dict) and result.get("ok") is False else None
     if not isinstance(code, str) or code not in SAFE_ERRORS:
         code = "ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE"
     status, message = SAFE_ERRORS[code]
     response = {"ok": False, "error": code, "message": message}
-    clear = None
     if code == "ADMIN_GRAPH_REAUTH_REQUIRED":
         response["status"] = "REAUTH_REQUIRED"
-        if reauth_clear:
-            clear = cookie_header()
     elif status >= 500 or code == "ADMIN_SESSION_EXISTS":
         response["status"] = "TEMPORARILY_UNAVAILABLE"
-    return status, response, clear
+    # Status must never change the cookie: a late response from one tab must
+    # not erase a newly issued credential in a different tab.
+    return status, response, None
 
 
 def signed_out():
@@ -114,35 +113,42 @@ def active():
     return 200, {"ok": True, "status": "ACTIVE"}, None
 
 
-def reject_credential_fields(request):
+def reject_credential_fields(request, *, login=False):
     # No caller-supplied credential overrides, even nested in payload/options.
     # The password field is accepted only by the dedicated login route below.
     forbidden = {"adminsession", "adminsessiontoken", "refreshhandle", "adminrefreshhandle",
-                 "accesstoken", "refresh_token", "refreshtoken", "servicetoken", "cookie"}
-    stack = [request]
+                 "accesstoken", "refreshtoken", "servicetoken", "cookie", "authorization",
+                 "adminaccess", "accesscredential", "password"}
+    stack = [(request, ())]
     while stack:
-        item = stack.pop()
+        item, path = stack.pop()
         if isinstance(item, dict):
             for key, value in item.items():
                 name = re.sub(r"[^a-z0-9]", "", str(key).lower())
-                if name in forbidden:
+                location = path + (key,)
+                if name in forbidden and not (login and location == ("payload", "password")):
                     raise ApiProblem(400, "INVALID_REQUEST", "Không gửi thông tin phiên trong request body.")
                 if isinstance(value, (dict, list)):
-                    stack.append(value)
+                    stack.append((value, location))
         elif isinstance(item, list):
-            stack.extend(x for x in item if isinstance(x, (dict, list)))
+            stack.extend((x, path + (i,)) for i, x in enumerate(item) if isinstance(x, (dict, list)))
 
 
 def cookie_action(client, headers, action, request, payload):
     """Return status, safe JSON, optional Set-Cookie. No generic auth forwarding."""
     require_cookie_origin(headers)
-    reject_credential_fields(request)
+    reject_credential_fields(request, login=action == "admin_login")
     handle = read_cookie(headers)
     if action == "admin_login":
         if set(payload) != {"password"} or not isinstance(payload["password"], str) or not 0 < len(payload["password"]) <= 1024:
             raise ApiProblem(400, "INVALID_REQUEST", "Mật khẩu không hợp lệ.")
         if handle:
-            return auth_failure({"ok": False, "error": "ADMIN_SESSION_EXISTS"})
+            previous = client.call("refresh_admin_graph_session", {"refresh_handle": handle})
+            if previous.get("ok") is True:
+                return auth_failure({"ok": False, "error": "ADMIN_SESSION_EXISTS"})
+            # Outage or malformed backend response is not confirmed expiry.
+            if previous.get("ok") is not False or previous.get("error") != "ADMIN_GRAPH_REAUTH_REQUIRED":
+                return auth_failure(previous)
         result = client.call("start_admin_graph_session", {"password": payload["password"]})
         if result.get("ok") is not True:
             return auth_failure(result)
@@ -167,7 +173,7 @@ def cookie_action(client, headers, action, request, payload):
 
     refreshed = client.call("refresh_admin_graph_session", {"refresh_handle": handle})
     if refreshed.get("ok") is not True:
-        return auth_failure(refreshed, reauth_clear=(action == "admin_session_status"))
+        return auth_failure(refreshed)
     access = refreshed.get("adminSession")
     if not valid_access(access) or "refreshHandle" in refreshed:
         return auth_failure(None)
@@ -189,6 +195,10 @@ def cookie_action(client, headers, action, request, payload):
     # Defensive check: do not pass back a credential-bearing result even on an
     # unexpected backend response. Ordinary document/queue receipts unchanged.
     raw = json.dumps(result, ensure_ascii=True)
-    if handle in raw or access in raw or any(key in result for key in ("adminSession", "refreshHandle", "access_token", "refresh_token")):
+    if handle in raw or access in raw:
+        return auth_failure(None)
+    try:
+        reject_credential_fields(result)
+    except ApiProblem:
         return auth_failure(None)
     return HTTPStatus.OK, result, None

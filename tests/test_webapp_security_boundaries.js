@@ -1089,10 +1089,17 @@ graphSessionCheck('GD01.3 refresh survives 15 minutes and process-independent st
   assert.strictEqual(f.refresh(oldAccess).error, 'ADMIN_SESSION_REQUIRED');
   assert.strictEqual(f.call('validate_admin_session', {admin_session: refreshed.adminSession}).error, 'ADMIN_SESSION_REQUIRED');
   assert.strictEqual(f.registry().sessions.length, 1);
-  // No backend absolute lifetime while fresh HEALTHY continues.
-  f.advance(400 * 86400000);
+  // Retain authority within, not beyond, the configured cookie ceiling.
+  f.advance(178 * 86400000);
   f.state('HEALTHY');
   assert.strictEqual(f.refresh(login.refreshHandle).ok, true);
+  f.advance(2 * 86400000);
+  f.state('HEALTHY');
+  assert.strictEqual(f.refresh(login.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  const next = f.login();
+  assert.strictEqual(next.ok, true);
+  assert.strictEqual(f.registry().sessions.length, 1);
+  assert.strictEqual(f.refresh(login.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
 });
 
 graphSessionCheck('GD01.3 outage and stale heartbeat preserve registry but block all admin writes', f => {
@@ -1230,6 +1237,19 @@ graphSessionCheck('GD01.3 credential handler exceptions never expose raw error o
   const clean = ctx.redactSensitiveData_({adminSession: a.adminSession, refreshHandle: a.refreshHandle,
     refresh_handle: a.refreshHandle, admin_refresh_handle: a.refreshHandle, service_token: SERVICE_TOKEN});
   for (const value of Object.values(clean)) assert.strictEqual(value, '[REDACTED]');
+});
+
+graphSessionCheck('GD01.6 editor-only revoke-all keeps activation marker and denies old handles', f => {
+  const a = f.login(), b = f.login();
+  assert.strictEqual(f.call('revokeAllGraphAdminSessions').error, 'ACTION_NOT_SUPPORTED');
+  assert.strictEqual(f.call('revokeAllGraphAdminSessions', {}, {service_token: SERVICE_TOKEN}).error, 'ACTION_NOT_SUPPORTED');
+  const result = ctx.revokeAllGraphAdminSessions();
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.revoked, 2);
+  assert.strictEqual(scriptProps.ADMIN_GRAPH_SESSION_ACTIVATED_V1, 'true');
+  assert.strictEqual(f.refresh(a.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.admin(b.adminSession).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.login().ok, true);
 });
 
 console.log('\n----------------------------------------');

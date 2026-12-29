@@ -44,6 +44,7 @@ class CookieTests(unittest.TestCase):
 
     def dispatch(self, action, payload, **kwargs):
         if action == "start_admin_graph_session":
+            self.revoked = False
             return {"ok": True, "refreshHandle": HANDLE, "adminSession": ACCESS}
         if action == "refresh_admin_graph_session":
             self.assertEqual(payload, {"refresh_handle": HANDLE})
@@ -138,15 +139,25 @@ class CookieTests(unittest.TestCase):
         self.assertEqual(self.post("get_all_records").json()["data"], [])
         self.client.call.reset_mock()
         self.assertEqual(self.post("admin_login", handle=HANDLE, payload={"password": "fixture"}).status_code, 409)
-        self.client.call.assert_not_called()
+        self.client.call.assert_called_once_with("refresh_admin_graph_session", {"refresh_handle": HANDLE})
 
-    def test_expiry_status_clears_cookie_but_unknown_response_does_not(self):
+    def test_expiry_status_never_changes_cookie_and_only_revoked_handle_can_be_replaced(self):
         self.revoked = True
         expired = self.post("admin_session_status", handle=HANDLE)
-        self.assertIn("Max-Age=0", expired.headers["Set-Cookie"])
+        self.assertEqual(expired.json()["status"], "REAUTH_REQUIRED")
+        self.assertNotIn("Set-Cookie", expired.headers)
+        login = self.post("admin_login", handle=HANDLE, payload={"password": "fixture"})
+        self.assertEqual(login.json()["status"], "ACTIVE")
+        self.assertIn("Set-Cookie", login.headers)
+        self.healthy = False
+        paused = self.post("admin_login", handle=HANDLE, payload={"password": "fixture"})
+        self.assertEqual(paused.status_code, 503)
+        self.assertNotIn("Set-Cookie", paused.headers)
         self.client.call.side_effect = None
         self.client.call.return_value = {"ok": True, "adminSession": "not-an-access-token"}
-        self.assertEqual(self.post("admin_session_status", handle=HANDLE).status_code, 503)
+        unknown = self.post("admin_session_status", handle=HANDLE)
+        self.assertEqual(unknown.status_code, 503)
+        self.assertNotIn("Set-Cookie", unknown.headers)
 
     def test_no_cookie_endpoint_when_flag_disabled(self):
         with patch.dict(os.environ, {"ADMIN_GRAPH_SESSION_ENABLED": "false"}):
