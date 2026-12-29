@@ -45,6 +45,7 @@ jobs:
           node --check apps_script/Security.js
           node --check apps_script/GraphAdminPolicy.js
           node --check apps_script/GraphAdminHeartbeat.js
+          node --check apps_script/GraphAdminSession.js
 
       - name: Run unit tests (tests/test_*.py)
         run: python -m unittest discover -s tests -p "test_*.py" -v

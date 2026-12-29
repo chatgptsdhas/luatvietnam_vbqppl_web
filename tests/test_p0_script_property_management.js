@@ -95,6 +95,9 @@ const ctx = {
 ctx.global = ctx;
 vm.createContext(ctx);
 vm.runInContext(SECURITY_SRC, ctx, { filename: 'Security.js' });
+for (const name of ['GraphAdminPolicy.js', 'GraphAdminHeartbeat.js', 'GraphAdminSession.js']) {
+  vm.runInContext(fs.readFileSync(__dirname + '/../apps_script/' + name, 'utf8'), ctx, {filename: name});
+}
 vm.runInContext(WEBAPP_SRC, ctx, { filename: 'WebApp.js' });
 
 const SCHEMA_OBJ = vm.runInContext('P0_SCRIPT_PROPERTY_SCHEMA_', ctx);

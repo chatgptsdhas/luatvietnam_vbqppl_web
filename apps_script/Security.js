@@ -277,6 +277,9 @@ function validateAdminSession_(sessionToken) {
  * Throw SecurityAuthError_ nếu không hợp lệ, để doPost's catch chuẩn hóa response.
  */
 function requireAdminSession_(request) {
+  const mode = graphAdminSessionMode_();
+  if (mode === 'active') return requireGraphAdminAccess_(request);
+  if (mode !== 'legacy') throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
   const sessionToken = request && (request.admin_session || (request.payload && request.payload.admin_session));
   const result = validateAdminSession_(sessionToken);
 
@@ -292,7 +295,9 @@ function requireAdminSession_(request) {
 const SECURITY_SENSITIVE_KEYS_ = [
   'password', 'token', 'secret', 'session', 'cookie', 'cookies', 'authorization',
   'signature', 'access_token', 'refresh_token', 'client_secret', 'device_code', 'user_code',
-  'admin_session', 'adminsessiontoken'
+  'admin_session', 'adminsessiontoken', 'adminsession', 'service_token', 'servicetoken',
+  'refresh_handle', 'refreshhandle', 'admin_refresh_handle', 'adminrefreshhandle', 'refreshtoken',
+  'accesstoken', 'adminaccess', 'admin_access', 'accesscredential', 'access_credential'
 ];
 
 function isSecuritySensitiveKey_(key) {

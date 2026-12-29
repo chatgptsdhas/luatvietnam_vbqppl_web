@@ -225,3 +225,7 @@ Bước 2 là **thao tác quản trị riêng, có rủi ro cao** (ảnh hưởn
 force-push, cần phối hợp với mọi người đang có bản sao repo) — **không nằm trong phạm vi P0
 hardening tự động**, không được thực hiện mà không có sự đồng ý rõ ràng của chủ repository, và
 luôn thực hiện sau khi đã rotate xong secret liên quan (bước 1).
+
+## GD01 (nhánh phát triển, chưa triển khai)
+
+GD01.3 bổ sung registry quản trị gắn Graph epoch, không thay thế hai token P0. Cờ ADMIN_GRAPH_SESSION_ENABLED mặc định false; marker activation chống tự động quay về bearer legacy sau khi sử dụng mode mới. Access v2 HMAC tối đa 900 giây chỉ hợp lệ khi entry registry tồn tại, binding thông tin xác thực không đổi và heartbeat mới HEALTHY. Refresh handle chỉ lưu digest trong Script Properties, không lưu Sheet/log. Logout xóa entry dưới cùng ScriptLock với heartbeat và admin mutation. Các service-only action vẫn bắt buộc service token riêng. Không được đưa refresh handle vào Dashboard hoặc mở API pass-through; GD01.4 xây proxy cookie. Xem docs/ADMIN_GRAPH_SESSION_DESIGN.md. Chưa bật flag trên production. Không dùng rollback hoặc xóa marker để phục hồi phiên đã bị thu hồi.

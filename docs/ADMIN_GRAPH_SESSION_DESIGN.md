@@ -1,6 +1,6 @@
 # GD0 / GD01 — Phiên quản trị WebApp theo vòng đời Microsoft Graph
 
-Trạng thái: ứng viên phát triển, GD01.2c (kiểm thử tích hợp heartbeat; chưa deploy). **Không merge/deploy production.**
+Trạng thái: ứng viên phát triển, GD01.3 (backend registry và phiên admin; chưa deploy). **Không merge/deploy production.**
 Mốc nguồn: `9067090f383d96d5f769f65016212ece39f59d2a` (PR #26). Apps Script v88 và Vercel/Windows cần xác nhận trên máy vận hành; không coi số phiên bản/HTTP health là bằng chứng Graph đang hoạt động.
 
 ## Phạm vi
@@ -56,13 +56,18 @@ Kiểm thử độc lập: `node tests/test_graph_admin_policy.js`.
 - Commit `1e2c4b5976b890369a15d69e529d51170fc72b4f`, run 52436767701: Linux SUCCESS (207/209 Python đạt, 2 skip Windows; WebApp 69/69, policy 30 assertions, Script Properties 20/20). Windows chạy đủ 24/24 fixture GD01, gồm kiểm thử PowerShell và khóa liên tiến trình. Job Windows FAIL ở bộ regression `test_planner_graph_monitor.py` trước khi chạy test do thiếu `tzdata` khi import `ms_planner.py` (`ZoneInfoNotFoundError: Asia/Ho_Chi_Minh`). Bổ sung `tzdata` cho Windows trong requirements.txt và preflight timezone; giữ nguyên múi giờ nghiệp vụ, không bỏ qua test. Phải kiểm tra lại run sau bản sửa.
 - Điều kiện chuyển GD01.3: đọc kết quả CI của exact commit, xử lý mọi fail; môi trường fixture không thay thế kiểm thử thực tế Windows/GAS/Vercel khi shadow deployment. Chưa chạy Microsoft Graph thật với luồng mới, chưa xác nhận giới hạn 3 phút bằng Task Scheduler thực tế.
 
-## GD01.3 — quản lý phiên (chưa thực hiện)
+- Kết quả cuối GD01.2c: commit `4c9fd56389f2205de7387378681ecdddde520904`, run 52437523469 PASS Linux và Windows. Linux 207 pass / 2 skip Windows, JS 69/69 + 30 assertions + 20/20. Windows 24/24 fixture GD01 và 19/19 hồi quy Graph Monitor.
 
-- Giữ PBKDF2 xác thực mật khẩu. Sau login thành công và Graph khỏe, phát refresh handle ngẫu nhiên có entropy mạnh, lưu digest + epoch + trạng thái thu hồi ở backend, có giới hạn số phiên và dọn registry thu hồi; không lưu handle thô trong Sheet/log.
-- Vercel giữ refresh handle trong cookie host-only HttpOnly, Secure, SameSite=Strict, Path=/, có thời hạn trình duyệt và gia hạn luân phiên khi còn hợp lệ. Không dùng localStorage/sessionStorage cho credential. Giới hạn cookie/trình duyệt hoặc người dùng xóa cookie có thể yêu cầu đăng nhập lại.
-- Token HMAC ngắn 900 giây vẫn dùng nội bộ; refresh phải kiểm tra registry, Graph epoch, trạng thái mới nhất và thu hồi. Mọi admin action tại Apps Script phải kiểm tra lại phiên/epoch/registry; không để token legacy đang sống hoặc endpoint direct bypass chính sách. Logout thu hồi server-side, không chỉ xóa cookie. Không tự cấp session khi Graph HEALTHY nếu chưa xác thực mật khẩu.
-- Proxy lấy admin credential từ cookie, không tin admin_session do JavaScript gửi trong mode mới. Không trả credential qua JSON. Kiểm tra Origin chính xác, chống CSRF, Cache-Control no-store, không tự retry mutation đã có kết quả chưa xác định.
-- Cờ ADMIN_GRAPH_SESSION_ENABLED mặc định false. Triển khai backend tương thích trước, nhận heartbeat thật và kiểm tra các đường Vercel/Python, sau đó mới kích hoạt mode mới trong cửa sổ bảo trì, vô hiệu phiên legacy. Không dùng rollback như cơ chế bypass thu hồi.
+## GD01.3 — quản lý phiên backend (ứng viên đã viết mã, chờ CI)
+
+- Apps Script có `GraphAdminSession.js`. Cờ `ADMIN_GRAPH_SESSION_ENABLED` mặc định false, độc lập cờ heartbeat. Trước khi bật, mode P0 không đổi. Sau khi mode mới được sử dụng, marker `ADMIN_GRAPH_SESSION_ACTIVATED_V1` ngăn việc tắt cờ vô tình mở lại legacy v1. Rollback yêu cầu quy trình riêng, thu hồi/rotate key, không xóa marker để bỏ qua xác thực.
+- `start_admin_graph_session`: public app token + đúng mật khẩu PBKDF2 + Graph HEALTHY mới, dưới ScriptLock sau khi PBKDF2 xong. Tạo refresh handle opaque 256-bit bằng HMAC domain riêng, signing secret P0 có entropy mạnh và nonce UUID. Chỉ lưu SHA-256 digest, session ID, createdAt, epoch và credential-binding fingerprint trong `ADMIN_GRAPH_SESSION_REGISTRY_V1` ở Script Properties. Không thêm Sheet, không lưu refresh handle thô.
+- `refresh_admin_graph_session`: xác minh digest/registry/epoch/binding/Graph freshness; cấp access HMAC v2 tối đa 900 giây. Refresh handle ổn định trong cùng epoch (không đặt TTL backend độc lập), tránh mất phiên khi refresh đồng thời nhiều tab hoặc thất lạc response. Giới hạn 32 session/epoch, không âm thầm xóa phiên đang hoạt động; dọn registry cũ khi login thành công với epoch hoặc credential binding mới. Password/salt/iteration/signing key thay đổi vô hiệu phiên trước.
+- `logout_admin_graph_session`: xóa đúng entry dưới ScriptLock kể cả Graph outage; mọi access đã cấp của entry đó bị từ chối ngay sau logout, không tác động browser khác. Logout idempotent. Không coi logout thành công nếu registry hỏng hoặc không ghi được.
+- `requireAdminSession_` từ chối v1 ở mode mới, không chấp nhận service token/refresh handle/nested admin_session thay access v2. Kiểm tra HMAC/TTL + registry/epoch + Graph trước mọi action nhóm C. Giữ cùng ScriptLock từ xác thực đến kết thúc mutation transfer/update/restore; heartbeat/logout và mutation không chen vào giữa. Công việc đã được chấp nhận dưới lock được phép hoàn tất. Service pipeline và public read không bị buộc Graph-admin session.
+- Lỗi mạng/heartbeat stale: `ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE` (giữ credential). Graph expiry/epoch thay đổi hoặc session bị xóa: `ADMIN_GRAPH_REAUTH_REQUIRED`. Access ngắn hết hạn/malformed: `ADMIN_SESSION_REQUIRED`. Không trả stack trace/raw error từ credential endpoints. Các action credential không ghi request payload vào debug log.
+- Proxy hiện tại chặn ba action mới; không chuyển refresh/access response tới JavaScript. Apps Script nhận password/handle trực tiếp qua HTTPS với app token, không dùng service token như quyền admin. GD01.4 phải gọi nội bộ từ proxy, đặt cookie HttpOnly Secure SameSite Strict và không đưa access/refresh ra browser JSON. Stable handle rotation khi gia hạn cookie chưa triển khai; cần cơ chế chịu được lost ACK/concurrent tabs trước khi bổ sung rotation. Bounded browser cookie lifetime khác với vòng đời backend, có thể phải login lại nếu browser xóa/hết hạn cookie. Không dùng localStorage/sessionStorage.
+- Cần review phương án giới hạn 32 phiên, cửa sổ heartbeat 45 phút và policy credential rotation trước khi bật production. Không kích hoạt cờ, không deploy, không đổi secret.
 
 ## GD01.4 — kiểm thử / rollout (chưa thực hiện)
 

@@ -1,0 +1,259 @@
+// GD01.3 - opt-in, server-side admin session registry bound to Graph lifecycle.
+// New credential actions are not public reads or service-token actions.
+// Only their actual password or refresh credential grants authority.
+const GRAPH_ADMIN_SESSION_REGISTRY_ = 'ADMIN_GRAPH_SESSION_REGISTRY_V1';
+const GRAPH_ADMIN_SESSION_ACTIVATED_ = 'ADMIN_GRAPH_SESSION_ACTIVATED_V1';
+const GRAPH_ADMIN_SESSION_LIMIT_ = 32;
+const GRAPH_ADMIN_ACCESS_MAX_TTL_ = 900;
+const GRAPH_ADMIN_AUTH_ACTIONS_ = Object.freeze([
+  'verify_admin', 'start_admin_graph_session', 'refresh_admin_graph_session', 'logout_admin_graph_session'
+]);
+
+const GRAPH_ADMIN_SAFE_ERRORS_ = Object.freeze({
+  ADMIN_LOGIN_FAILED: 'Sai mật khẩu hoặc tài khoản không hợp lệ.',
+  ADMIN_SESSION_REQUIRED: 'Cần đăng nhập quản trị viên hợp lệ.',
+  ADMIN_GRAPH_REAUTH_REQUIRED: 'Phiên quản trị đã kết thúc. Vui lòng đăng nhập lại.',
+  ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE: 'Chưa xác minh được phiên Microsoft Graph hoặc hệ thống đang bận. Vui lòng thử lại.',
+  ADMIN_GRAPH_SESSION_DISABLED: 'Chưa bật cơ chế phiên quản trị mới.',
+  ADMIN_CLIENT_UPGRADE_REQUIRED: 'Cần sử dụng phiên bản Dashboard hỗ trợ đăng nhập mới.',
+  ADMIN_GRAPH_SESSION_LIMIT: 'Đã đạt giới hạn phiên quản trị. Vui lòng đăng xuất ở một trình duyệt khác.',
+  SERVICE_TOKEN_INVALID: 'Service token không hợp lệ.',
+  INVALID_REQUEST: 'Yêu cầu không hợp lệ.'
+});
+
+function graphAdminError_(code) {
+  return new SecurityAuthError_(code, GRAPH_ADMIN_SAFE_ERRORS_[code] || 'Yêu cầu không thể xử lý.');
+}
+
+function graphAdminSafeErrorResponse_(error) {
+  const name = error && error.name;
+  const code = typeof name === 'string' && Object.prototype.hasOwnProperty.call(GRAPH_ADMIN_SAFE_ERRORS_, name)
+    ? name : 'INTERNAL_ERROR';
+  return {ok: false, error: code, message: GRAPH_ADMIN_SAFE_ERRORS_[code] || 'Yêu cầu không thể xử lý.'};
+}
+
+function graphAdminSessionMode_() {
+  const props = PropertiesService.getScriptProperties();
+  const flag = props.getProperty('ADMIN_GRAPH_SESSION_ENABLED');
+  if (flag === 'true') return 'active';
+  // An accidental flag rollback must not re-enable legacy bearer credentials.
+  if ((flag === null || flag === undefined || flag === 'false') &&
+      props.getProperty(GRAPH_ADMIN_SESSION_ACTIVATED_) == null &&
+      props.getProperty(GRAPH_ADMIN_SESSION_REGISTRY_) == null) return 'legacy';
+  return 'blocked';
+}
+
+function graphAdminRequireActiveMode_() {
+  const mode = graphAdminSessionMode_();
+  if (mode === 'legacy') throw graphAdminError_('ADMIN_GRAPH_SESSION_DISABLED');
+  if (mode !== 'active') throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  // Set only while holding ScriptLock. The marker survives empty registries/logout.
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty(GRAPH_ADMIN_SESSION_ACTIVATED_) !== 'true') {
+    props.setProperty(GRAPH_ADMIN_SESSION_ACTIVATED_, 'true');
+  }
+}
+
+function graphAdminAcquireLock_() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  return lock;
+}
+
+function graphAdminWithLock_(fn) {
+  const lock = graphAdminAcquireLock_();
+  try { return fn(); }
+  finally { lock.releaseLock(); }
+}
+
+function graphAdminBinding_() {
+  // Password/iteration/secret changes invalidate all existing handles and access tokens.
+  // Persist only the keyed fingerprint, never password hashes or the signing secret.
+  return hmacSha256Hex_('graph-admin-credential-binding-v1\n' + JSON.stringify([
+    getRequiredScriptProperty_('ADMIN_PASSWORD_HASH'),
+    getRequiredScriptProperty_('ADMIN_PASSWORD_SALT'),
+    getOptionalScriptProperty_('ADMIN_PASSWORD_ITERATIONS', '210000')
+  ]), getRequiredScriptProperty_('ADMIN_SESSION_SECRET'));
+}
+
+function graphAdminReadRegistry_() {
+  const raw = PropertiesService.getScriptProperties().getProperty(GRAPH_ADMIN_SESSION_REGISTRY_);
+  if (raw === null || raw === undefined) return null;
+  try {
+    if (raw.length > 8000) throw Error('Invalid size');
+    const r = JSON.parse(raw);
+    if (!graphAdminExactKeys_(r, ['v', 'epoch', 'binding', 'sessions']) || r.v !== 1 ||
+        !graphAdminEpochValid_(r.epoch) || typeof r.binding !== 'string' || !/^[a-f0-9]{64}$/.test(r.binding) ||
+        !Array.isArray(r.sessions) || r.sessions.length > GRAPH_ADMIN_SESSION_LIMIT_) throw Error('Invalid registry');
+    const ids = new Set(), digests = new Set();
+    for (const entry of r.sessions) {
+      if (!graphAdminExactKeys_(entry, ['id', 'digest', 'createdAt']) ||
+          !graphAdminEpochValid_(entry.id) || typeof entry.digest !== 'string' || !/^[a-f0-9]{64}$/.test(entry.digest) ||
+          !graphAdminTimeValid_(entry.createdAt) || ids.has(entry.id) || digests.has(entry.digest)) {
+        throw Error('Invalid entry');
+      }
+      ids.add(entry.id); digests.add(entry.digest);
+    }
+    return r;
+  } catch (_) {
+    // Do not overwrite corrupt auth state with an empty registry.
+    throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  }
+}
+
+function graphAdminWriteRegistry_(registry) {
+  const raw = JSON.stringify(registry);
+  if (raw.length > 8000) throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  PropertiesService.getScriptProperties().setProperty(GRAPH_ADMIN_SESSION_REGISTRY_, raw);
+}
+
+function graphAdminCurrentState_() {
+  if (!graphAdminHeartbeatEnabled_()) throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  try { return readGraphAdminHeartbeatState_(); }
+  catch (_) { throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE'); }
+}
+
+function graphAdminRequireHealthy_(state, epoch, now) {
+  if (!state) throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  const result = graphAdminSessionDecision_(state, epoch, now);
+  if (result === 'REAUTH_REQUIRED') throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
+  if (result !== 'ACTIVE') throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+}
+
+function graphAdminAccessTtl_() {
+  const configured = Number(getOptionalScriptProperty_('ADMIN_SESSION_TTL_SECONDS', '900'));
+  if (!Number.isSafeInteger(configured) || configured <= 0) throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  return Math.min(configured, GRAPH_ADMIN_ACCESS_MAX_TTL_);
+}
+
+function graphAdminMintAccess_(registry, entry, now) {
+  const ttlSeconds = graphAdminAccessTtl_();
+  const issuedAt = Math.floor(now / 1000);
+  const payload = {v: 2, sid: entry.id, epoch: registry.epoch, issuedAt, expiresAt: issuedAt + ttlSeconds};
+  const encoded = base64UrlEncode_(JSON.stringify(payload));
+  const sig = hmacSha256Hex_('graph-admin-access-v2\n' + encoded, getRequiredScriptProperty_('ADMIN_SESSION_SECRET'));
+  return {adminSession: encoded + '.' + sig, expiresAt: payload.expiresAt, ttlSeconds};
+}
+
+function graphAdminDecodeAccess_(token, now) {
+  if (typeof token !== 'string' || token.length > 1024 || !/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token)) {
+    throw graphAdminError_('ADMIN_SESSION_REQUIRED');
+  }
+  const parts = token.split('.');
+  const expected = hmacSha256Hex_('graph-admin-access-v2\n' + parts[0], getRequiredScriptProperty_('ADMIN_SESSION_SECRET'));
+  if (!constantTimeEquals_(parts[1], expected)) throw graphAdminError_('ADMIN_SESSION_REQUIRED');
+  let value;
+  try { value = JSON.parse(base64UrlDecodeToString_(parts[0])); }
+  catch (_) { throw graphAdminError_('ADMIN_SESSION_REQUIRED'); }
+  const seconds = Math.floor(now / 1000);
+  if (!graphAdminExactKeys_(value, ['v', 'sid', 'epoch', 'issuedAt', 'expiresAt']) ||
+      value.v !== 2 || !graphAdminEpochValid_(value.sid) || !graphAdminEpochValid_(value.epoch) ||
+      !Number.isSafeInteger(value.issuedAt) || value.issuedAt <= 0 || value.issuedAt > seconds ||
+      !Number.isSafeInteger(value.expiresAt) || value.expiresAt <= value.issuedAt ||
+      value.expiresAt - value.issuedAt > GRAPH_ADMIN_ACCESS_MAX_TTL_ || seconds >= value.expiresAt) {
+    throw graphAdminError_('ADMIN_SESSION_REQUIRED');
+  }
+  return value;
+}
+
+function graphAdminRequireRegistryBinding_(registry) {
+  if (!registry || !constantTimeEquals_(registry.binding, graphAdminBinding_())) {
+    throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
+  }
+}
+
+// Called by requireAdminSession_ while doPost holds the same ScriptLock as
+// heartbeat and all admin writes. A logout/expiry cannot slip between the check
+// and the protected mutation; already admitted operations are allowed to finish.
+function requireGraphAdminAccess_(request) {
+  const now = Date.now();
+  // No nested admin_session fallback in the new protocol.
+  const access = graphAdminDecodeAccess_(request && request.admin_session, now);
+  const registry = graphAdminReadRegistry_();
+  graphAdminRequireRegistryBinding_(registry);
+  if (registry.epoch !== access.epoch || !registry.sessions.some(entry => entry.id === access.sid)) {
+    throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
+  }
+  graphAdminRequireHealthy_(graphAdminCurrentState_(), access.epoch, now);
+  return access;
+}
+
+function graphAdminReadRefreshDigest_(payload) {
+  if (!graphAdminExactKeys_(payload, ['refresh_handle']) || typeof payload.refresh_handle !== 'string' ||
+      !/^gr1\.[a-f0-9]{64}$/.test(payload.refresh_handle)) throw graphAdminError_('ADMIN_SESSION_REQUIRED');
+  return sha256Hex_(payload.refresh_handle);
+}
+
+function graphAdminStartSession_(payload) {
+  if (graphAdminSessionMode_() !== 'active') {
+    throw graphAdminError_(graphAdminSessionMode_() === 'legacy' ?
+      'ADMIN_GRAPH_SESSION_DISABLED' : 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  }
+  if (!graphAdminExactKeys_(payload, ['password']) || typeof payload.password !== 'string' ||
+      payload.password.length === 0 || payload.password.length > 1024) throw graphAdminError_('ADMIN_LOGIN_FAILED');
+  // Slow PBKDF2 outside ScriptLock; compare binding again after lock acquisition.
+  const binding = graphAdminBinding_();
+  if (!verifyAdminPassword_(payload.password)) throw graphAdminError_('ADMIN_LOGIN_FAILED');
+  return graphAdminWithLock_(function() {
+    graphAdminRequireActiveMode_();
+    if (!constantTimeEquals_(binding, graphAdminBinding_())) throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
+    const now = Date.now(), state = graphAdminCurrentState_();
+    graphAdminRequireHealthy_(state, state && state.adminEpoch, now);
+    let registry = graphAdminReadRegistry_();
+    if (!registry || registry.epoch !== state.adminEpoch || !constantTimeEquals_(registry.binding, binding)) {
+      registry = {v: 1, epoch: state.adminEpoch, binding, sessions: []};
+    }
+    if (registry.sessions.length >= GRAPH_ADMIN_SESSION_LIMIT_) throw graphAdminError_('ADMIN_GRAPH_SESSION_LIMIT');
+    const id = Utilities.getUuid();
+    // Derive a 256-bit bearer from the existing high-entropy signing secret
+    // and unique nonces, with a separate HMAC domain. Never rely on a UUID alone
+    // as a bearer credential. Registry retains only SHA-256 of the bearer.
+    const bearer = 'gr1.' + hmacSha256Hex_('graph-admin-refresh-v1\n' + JSON.stringify([
+      id, Utilities.getUuid(), state.adminEpoch, now
+    ]), getRequiredScriptProperty_('ADMIN_SESSION_SECRET'));
+    const entry = {id, digest: sha256Hex_(bearer), createdAt: now};
+    if (!graphAdminEpochValid_(id) || registry.sessions.some(item => item.id === id || item.digest === entry.digest)) {
+      throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+    }
+    const access = graphAdminMintAccess_(registry, entry, now);
+    registry.sessions.push(entry);
+    graphAdminWriteRegistry_(registry);
+    // This internal GAS response is for GD01.4's same-origin server-side proxy.
+    // The current public proxy explicitly blocks these actions.
+    return Object.assign({ok: true, refreshHandle: bearer}, access);
+  });
+}
+
+function graphAdminRefreshSession_(payload) {
+  const digest = graphAdminReadRefreshDigest_(payload);
+  return graphAdminWithLock_(function() {
+    graphAdminRequireActiveMode_();
+    const registry = graphAdminReadRegistry_();
+    graphAdminRequireRegistryBinding_(registry);
+    const entry = registry.sessions.find(item => constantTimeEquals_(item.digest, digest));
+    if (!entry) throw graphAdminError_('ADMIN_GRAPH_REAUTH_REQUIRED');
+    const now = Date.now();
+    graphAdminRequireHealthy_(graphAdminCurrentState_(), registry.epoch, now);
+    // Stable refresh handle: safe concurrent tabs and lost ACK. Short access
+    // credentials renew, but the refresh handle is not returned or extended
+    // by this endpoint. Rotation protocol/cookie renewal is a separate stage.
+    return Object.assign({ok: true}, graphAdminMintAccess_(registry, entry, now));
+  });
+}
+
+function graphAdminLogoutSession_(payload) {
+  const digest = graphAdminReadRefreshDigest_(payload);
+  return graphAdminWithLock_(function() {
+    // Logout remains possible during outage, stale Graph and blocked mode.
+    if (graphAdminSessionMode_() === 'legacy') throw graphAdminError_('ADMIN_GRAPH_SESSION_DISABLED');
+    const registry = graphAdminReadRegistry_();
+    if (registry) {
+      const remaining = registry.sessions.filter(item => !constantTimeEquals_(item.digest, digest));
+      if (remaining.length !== registry.sessions.length) {
+        registry.sessions = remaining;
+        graphAdminWriteRegistry_(registry);
+      }
+    }
+    return {ok: true, status: 'SIGNED_OUT'};
+  });
+}

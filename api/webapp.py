@@ -44,6 +44,11 @@ class handler(JsonApiHandler):
             if action in SERVICE_ONLY_ACTIONS:
                 raise ApiProblem(HTTPStatus.FORBIDDEN, "ACTION_NOT_ALLOWED", "Action này không được gọi từ trình duyệt.")
 
+            # GD01.3 internal credential responses must not be forwarded to JS.
+            # GD01.4 will add dedicated cookie-aware routes, not unblocking this pass-through.
+            if action in {"start_admin_graph_session", "refresh_admin_graph_session", "logout_admin_graph_session"}:
+                raise ApiProblem(HTTPStatus.FORBIDDEN, "ACTION_NOT_ALLOWED", "Action này không được gọi từ trình duyệt.")
+
             payload = request.get("payload") or {}
             if not isinstance(payload, dict):
                 raise ApiProblem(HTTPStatus.BAD_REQUEST, "INVALID_PAYLOAD", "payload phải là JSON object.")

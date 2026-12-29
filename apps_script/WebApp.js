@@ -166,14 +166,20 @@ function sanitizePlannerSyncEnvelopePayload_(path, rawPayload) {
  */
 function doPost(e) {
   CURRENT_CORRELATION_ID_ = generateCorrelationId_();
+  let heldAdminLock = null;
+  let sensitiveRequest = true;
 
   try {
     const request = parseRequest_(e);
+    const securityGroup = ACTION_SECURITY_GROUP_[request.action];
+    const graphMode = securityGroup === 'C' ? graphAdminSessionMode_() : null;
     const isPlannerQueueAction = ['get_planner_queue_mode', 'claim_planner_job', 'begin_planner_job', 'finish_planner_job',
       'claim_planner_restore', 'begin_planner_restore_delete', 'finish_planner_restore'].includes(request.action);
     const isQueuedWriteback = request.action === 'update_vbqppl_record' && (request.payload || {}).planner_job;
     const isGraphAdminHeartbeatAction = ['report_graph_admin_heartbeat', 'get_graph_admin_heartbeat'].includes(request.action);
-    if (request.action !== 'import_vbqppl_nhap' && !isPlannerQueueAction && !isQueuedWriteback && !isGraphAdminHeartbeatAction) {
+    sensitiveRequest = isGraphAdminHeartbeatAction || GRAPH_ADMIN_AUTH_ACTIONS_.includes(request.action) ||
+      (securityGroup === 'C' && graphMode !== 'legacy');
+    if (request.action !== 'import_vbqppl_nhap' && !isPlannerQueueAction && !isQueuedWriteback && !sensitiveRequest) {
       appendDebugLog_('REQUEST_RECEIVED', {
         payload: request.payload || {}, options: request.options || {}, action: request.action,
         luoc_do_keys: Object.keys(((request.luoc_do_data || {}).quan_he_phap_ly_theo_luoc_do || {})),
@@ -184,15 +190,29 @@ function doPost(e) {
     validateToken_(request.token);
 
     // P0: bắt buộc service token / admin session theo nhóm action — không dựa vào frontend ẩn nút.
-    const securityGroup = ACTION_SECURITY_GROUP_[request.action];
     if (securityGroup === 'B') {
       validateServiceToken_(request.service_token, request.token);
     } else if (securityGroup === 'C') {
+      if (graphMode !== 'legacy') {
+        heldAdminLock = graphAdminAcquireLock_();
+        graphAdminRequireActiveMode_();
+      }
       requireAdminSession_(request);
+      // Feature changes require a maintenance window; do not accept a request
+      // that crossed the legacy/new-mode boundary before taking the lock.
+      if (graphAdminSessionMode_() !== graphMode) {
+        throw graphAdminError_('ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+      }
     }
 
     // PHÂN LUỒNG XỬ LÝ API
     switch (request.action) {
+      case 'start_admin_graph_session':
+        return jsonResponse_(graphAdminStartSession_(request.payload));
+      case 'refresh_admin_graph_session':
+        return jsonResponse_(graphAdminRefreshSession_(request.payload));
+      case 'logout_admin_graph_session':
+        return jsonResponse_(graphAdminLogoutSession_(request.payload));
 
       case 'report_graph_admin_heartbeat':
         return jsonResponse_(apiReportGraphAdminHeartbeat_(request.payload));
@@ -228,16 +248,16 @@ function doPost(e) {
 
       // Luồng 3: Thực hiện chuyển văn bản khi bấm nút trên Dashboard (nhóm C — cần admin session)
       case 'transfer_record': {
-        const transferResult = apiTransferRecord_(request.payload);
+        const transferResult = apiTransferRecord_(request.payload, heldAdminLock);
         return jsonResponse_(transferResult);
       }
       case 'restore_transferred_record':
-        return jsonResponse_(apiRestoreTransferredRecord_(request.payload || {}));
+        return jsonResponse_(apiRestoreTransferredRecord_(request.payload || {}, heldAdminLock));
 
       // Luồng 4: Cập nhật thông tin (Nút Sửa và Nút Bỏ qua) (nhóm C — cần admin session)
       case 'update_record': {
-        const updateResult = apiUpdateRecord_(request.payload);
-        appendDebugLog_('SUCCESS', { action: 'update_record', result: updateResult });
+        const updateResult = apiUpdateRecord_(request.payload, undefined, heldAdminLock);
+        if (!sensitiveRequest) appendDebugLog_('SUCCESS', { action: 'update_record', result: updateResult });
         return jsonResponse_(updateResult);
       }
 
@@ -291,9 +311,12 @@ function doPost(e) {
       // Luồng kiểm tra bảo mật đăng nhập — P0: PBKDF2 qua Security.js + signed session, không còn
       // mật khẩu plaintext, không còn sessionToken kiểu "AUTHORIZED_<timestamp>" đoán được.
       case 'verify_admin': {
+        // Old login cannot mint a v1 bearer once the new mode has been activated.
+        if (graphAdminSessionMode_() !== 'legacy') throw graphAdminError_('ADMIN_CLIENT_UPGRADE_REQUIRED');
         const inputPass = (request.payload && request.payload.password) || '';
 
         if (verifyAdminPassword_(inputPass)) {
+          if (graphAdminSessionMode_() !== 'legacy') throw graphAdminError_('ADMIN_CLIENT_UPGRADE_REQUIRED');
           const session = createAdminSession_();
           return jsonResponse_({
             ok: true,
@@ -334,11 +357,14 @@ function doPost(e) {
       }
     }
   } catch (err) {
+    // Never reflect or log raw credential-bearing input/errors.
+    if (sensitiveRequest) return jsonResponse_(graphAdminSafeErrorResponse_(err));
     // Server-side: log đầy đủ (đã redact tự động trong appendDebugLog_). Client: KHÔNG BAO GIỜ
     // trả stack trace — chỉ trả error code ổn định + message an toàn + correlationId.
     appendDebugLog_('ERROR', { payload: {}, error_name: err.name || 'ERROR', error_message: err.message || String(err), stack: err.stack || '' });
     return jsonResponse_(sanitizeErrorForClient_(err, CURRENT_CORRELATION_ID_));
   } finally {
+    if (heldAdminLock) heldAdminLock.releaseLock();
     CURRENT_CORRELATION_ID_ = '';
   }
 }
@@ -455,9 +481,9 @@ function apiGetExpiredRecords_() {
 }
 
 // Hàm xử lý logic chuyển dòng
-function apiTransferRecord_(payload) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return { ok: false, message: 'Hệ thống Google đang bận, vui lòng thử lại sau.' };
+function apiTransferRecord_(payload, heldAdminLock) {
+  const lock = heldAdminLock || LockService.getScriptLock();
+  if (!heldAdminLock && !lock.tryLock(10000)) return { ok: false, message: 'Hệ thống Google đang bận, vui lòng thử lại sau.' };
 
   try {
     const rowNum = Number(payload.row_number);
@@ -540,9 +566,10 @@ function apiTransferRecord_(payload) {
     };
 
   } catch (err) {
+    if (heldAdminLock) return {ok: false, error: 'TRANSFER_UNVERIFIED', message: 'Chưa xác minh được kết quả chuyển văn bản.'};
     return { ok: false, message: 'Lỗi server: ' + err.message };
   } finally {
-    lock.releaseLock();
+    if (!heldAdminLock) lock.releaseLock();
   }
 }
 const PLANNER_JOB_COLUMN_ = '_Planner Outbox';
@@ -690,7 +717,7 @@ function verifiedPlannerJob_(raw, record) {
   catch (_) { return null; }
 }
 
-function apiRestoreTransferredRecord_(payload) {
+function apiRestoreTransferredRecord_(payload, heldAdminLock) {
   if ('planner_delete_result' in payload ||
       ('delete_planner_task' in payload && typeof payload.delete_planner_task !== 'boolean')) {
     return {ok: false, error: 'RESTORE_INVALID_REQUEST', message: 'Lựa chọn khôi phục không hợp lệ.'};
@@ -703,8 +730,8 @@ function apiRestoreTransferredRecord_(payload) {
       !/^[a-f0-9]{64}$/.test(String(payload.restore_version || ''))) {
     return {ok: false, error: 'RESTORE_INVALID_IDENTITY', message: 'Không xác minh được định danh văn bản.'};
   }
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return {ok: false, error: 'RESTORE_BUSY', message: 'Hệ thống bận, vui lòng thử lại.'};
+  const lock = heldAdminLock || LockService.getScriptLock();
+  if (!heldAdminLock && !lock.tryLock(10000)) return {ok: false, error: 'RESTORE_BUSY', message: 'Hệ thống bận, vui lòng thử lại.'};
   let receiptCell, receipt;
   try {
     if (!plannerQueueEnabled_()) return {ok: false, error: 'RESTORE_QUEUE_DISABLED', message: 'Chưa bật chế độ khôi phục có kiểm soát.'};
@@ -793,7 +820,7 @@ function apiRestoreTransferredRecord_(payload) {
     }
     return {ok: false, error: 'RESTORE_NEEDS_REVIEW', message: 'Chưa xác minh kết quả khôi phục. Cần đối soát.'};
   } finally {
-    lock.releaseLock();
+    if (!heldAdminLock) lock.releaseLock();
   }
 }
 
@@ -1005,9 +1032,9 @@ function apiPlannerJob_(action, payload) {
   }
 }
 
-function apiUpdateRecord_(payload, targetSheetName) {
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return { ok: false, message: 'Hệ thống bận.' };
+function apiUpdateRecord_(payload, targetSheetName, heldAdminLock) {
+  const lock = heldAdminLock || LockService.getScriptLock();
+  if (!heldAdminLock && !lock.tryLock(10000)) return { ok: false, message: 'Hệ thống bận.' };
 
   try {
     if (!payload || !Object.prototype.hasOwnProperty.call(payload, 'row_number')) {
@@ -1099,9 +1126,10 @@ function apiUpdateRecord_(payload, targetSheetName) {
     };
 
   } catch (err) {
+    if (heldAdminLock) return {ok: false, error: 'UPDATE_UNVERIFIED', message: 'Chưa xác minh được kết quả cập nhật văn bản.'};
     return { ok: false, message: 'Lỗi đồng bộ Sheet: ' + err.message };
   } finally {
-    lock.releaseLock();
+    if (!heldAdminLock) lock.releaseLock();
   }
 }
 function stampIrrelevantDateIfNeeded_(sheet, headers, rowNumber, updates) {

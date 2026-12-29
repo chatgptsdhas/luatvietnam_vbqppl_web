@@ -140,7 +140,7 @@ const ctx = {
 ctx.global = ctx;
 vm.createContext(ctx);
 vm.runInContext(SECURITY_SRC, ctx, { filename: 'Security.js' });
-for (const name of ['GraphAdminPolicy.js', 'GraphAdminHeartbeat.js']) {
+for (const name of ['GraphAdminPolicy.js', 'GraphAdminHeartbeat.js', 'GraphAdminSession.js']) {
   vm.runInContext(fs.readFileSync(__dirname + '/../apps_script/' + name, 'utf8'), ctx, {filename: name});
 }
 vm.runInContext(WEBAPP_SRC, ctx, { filename: 'WebApp.js' });
@@ -1009,6 +1009,227 @@ check('GD01 replay is no-op, stale/conflicting observations cannot roll back exp
   scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1 = 'invalid json';
   assert.strictEqual(heartbeatCall(heartbeatRequest({...expiry, status: 'HEALTHY', observedAt: now + 4000})).error, 'GRAPH_ADMIN_HEARTBEAT_UNAVAILABLE');
   assert.strictEqual(scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1, 'invalid json');
+});
+
+// GD01.3 integration: actual doPost, registry, HMAC token and mock Sheet/ScriptLock.
+function graphSessionFixture() {
+  resetSheets(); setupScriptProperties();
+  let now = Date.now();
+  const realDate = Date;
+  ctx.Date = class extends realDate { static now() { return now; } };
+  scriptProps.ADMIN_GRAPH_SESSION_ENABLED = 'true';
+  scriptProps.GRAPH_ADMIN_HEARTBEAT_ENABLED = 'true';
+  function state(status, rotate = false, age = 0) {
+    const old = scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1 ?
+      JSON.parse(scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1) : null;
+    const next = {v: 1, sourceEpoch: old && !rotate ? old.sourceEpoch : crypto.randomUUID(),
+      adminEpoch: old && !rotate ? old.adminEpoch : crypto.randomUUID(),
+      observedAt: now - age, receivedAt: now - age, status,
+      expired: status === 'SESSION_EXPIRED'};
+    scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1 = JSON.stringify(next);
+    return next;
+  }
+  function call(action, payload = {}, extra = {}) {
+    return callDoPost({token: PUBLIC_TOKEN, action, payload, ...extra});
+  }
+  function login(password = 'P0AdminPass!') { return call('start_admin_graph_session', {password}); }
+  function refresh(handle) { return call('refresh_admin_graph_session', {refresh_handle: handle}); }
+  function logout(handle) { return call('logout_admin_graph_session', {refresh_handle: handle}); }
+  function admin(access, action = 'validate_admin_session', payload = {}) {
+    return call(action, payload, {admin_session: access});
+  }
+  function advance(ms) { now += ms; }
+  function registry() { return JSON.parse(scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1); }
+  state('HEALTHY');
+  return {call, login, refresh, logout, admin, advance, state, registry, dispose() { delete ctx.Date; }};
+}
+function graphSessionCheck(name, fn) {
+  check(name, () => {
+    const fixture = graphSessionFixture();
+    try { fn(fixture); } finally { fixture.dispose(); }
+  });
+}
+
+graphSessionCheck('GD01.3 requires actual password; healthy Graph and service token alone cannot create admin', f => {
+  assert.strictEqual(f.login('wrong').error, 'ADMIN_LOGIN_FAILED');
+  assert.strictEqual(f.call('start_admin_graph_session', {}, {service_token: SERVICE_TOKEN}).error, 'ADMIN_LOGIN_FAILED');
+  assert.strictEqual(f.call('verify_admin', {password: 'P0AdminPass!'}).error, 'ADMIN_CLIENT_UPGRADE_REQUIRED');
+  assert.strictEqual(f.call('refresh_admin_graph_session', {}).error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(f.call('validate_admin_session', {}, {service_token: SERVICE_TOKEN}).error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1, undefined);
+  f.state('NETWORK_ERROR');
+  assert.strictEqual(f.login().error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  f.state('HEALTHY');
+  const login = f.login();
+  assert.strictEqual(login.ok, true);
+  assert.match(login.refreshHandle, /^gr1\.[a-f0-9]{64}$/);
+  assert.strictEqual(login.ttlSeconds, 900);
+  assert.strictEqual(f.admin(login.adminSession).ok, true);
+  const raw = scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1;
+  assert.ok(!raw.includes(login.refreshHandle));
+  assert.ok(!raw.includes(login.adminSession));
+  assert.strictEqual(f.registry().sessions.length, 1);
+  assert.strictEqual(f.registry().sessions[0].digest, crypto.createHash('sha256').update(login.refreshHandle).digest('hex'));
+  assert.ok(!JSON.stringify(ss.sheets).includes(login.refreshHandle));
+  assert.ok(!JSON.stringify(ss.sheets).includes('P0AdminPass!'));
+});
+
+graphSessionCheck('GD01.3 refresh survives 15 minutes and process-independent state; no credential fallback', f => {
+  const login = f.login();
+  const oldAccess = login.adminSession;
+  f.advance(901000);
+  f.state('HEALTHY');
+  assert.strictEqual(f.admin(oldAccess).error, 'ADMIN_SESSION_REQUIRED');
+  const refreshed = f.refresh(login.refreshHandle);
+  assert.strictEqual(refreshed.ok, true);
+  assert.strictEqual(refreshed.refreshHandle, undefined);
+  assert.notStrictEqual(refreshed.adminSession, oldAccess);
+  assert.strictEqual(f.admin(refreshed.adminSession).ok, true);
+  assert.strictEqual(f.admin(login.refreshHandle).error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(f.refresh(oldAccess).error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(f.call('validate_admin_session', {admin_session: refreshed.adminSession}).error, 'ADMIN_SESSION_REQUIRED');
+  assert.strictEqual(f.registry().sessions.length, 1);
+  // No backend absolute lifetime while fresh HEALTHY continues.
+  f.advance(400 * 86400000);
+  f.state('HEALTHY');
+  assert.strictEqual(f.refresh(login.refreshHandle).ok, true);
+});
+
+graphSessionCheck('GD01.3 outage and stale heartbeat preserve registry but block all admin writes', f => {
+  const login = f.login();
+  const registry = scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1;
+  const before = JSON.stringify([ss.sheets.VBQPPL.data, ss.sheets.VBQPPL_Nhap.data]);
+  for (const status of ['NETWORK_ERROR', 'AUTH_UNVERIFIED', 'PERMISSION_DENIED', 'LOCAL_SERVER_DOWN']) {
+    f.state(status);
+    assert.strictEqual(f.refresh(login.refreshHandle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+    for (const action of ['transfer_record', 'update_record', 'restore_transferred_record', 'request_planner_sync_envelope']) {
+      assert.strictEqual(f.admin(login.adminSession, action, {row_number: 2}).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+    }
+    assert.strictEqual(scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1, registry);
+  }
+  f.state('HEALTHY', false, 2700001);
+  assert.strictEqual(f.refresh(login.refreshHandle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  delete scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1;
+  assert.strictEqual(f.refresh(login.refreshHandle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  assert.strictEqual(JSON.stringify([ss.sheets.VBQPPL.data, ss.sheets.VBQPPL_Nhap.data]), before);
+  // Restore the same epoch to model recovery without an expiry transition.
+  const restored = f.state('HEALTHY');
+  restored.adminEpoch = f.registry().epoch;
+  scriptProps.GRAPH_ADMIN_HEARTBEAT_STATE_V1 = JSON.stringify(restored);
+  assert.strictEqual(f.refresh(login.refreshHandle).ok, true);
+  assert.strictEqual(f.call('get_pending_records').ok, true);
+  assert.strictEqual(f.call('get_planner_queue_mode', {}, {service_token: SERVICE_TOKEN}).ok, true);
+});
+
+graphSessionCheck('GD01.3 confirmed expiry or missed expiry epoch cannot reactivate old credentials', f => {
+  const login = f.login(), second = f.login();
+  assert.notStrictEqual(login.refreshHandle, second.refreshHandle);
+  f.state('SESSION_EXPIRED', true);
+  assert.strictEqual(f.refresh(login.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.admin(second.adminSession).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  f.state('HEALTHY');
+  assert.strictEqual(f.refresh(login.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  const next = f.login();
+  assert.strictEqual(next.ok, true);
+  assert.strictEqual(f.registry().sessions.length, 1);
+  assert.strictEqual(f.refresh(second.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.admin(next.adminSession).ok, true);
+  f.state('HEALTHY', true); // expiry happened offline; only new epoch arrived
+  assert.strictEqual(f.refresh(next.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+});
+
+graphSessionCheck('GD01.3 logout during outage revokes all issued tokens for exactly one browser', f => {
+  const a = f.login(), b = f.login();
+  f.state('NETWORK_ERROR');
+  assert.strictEqual(f.logout(a.refreshHandle).status, 'SIGNED_OUT');
+  assert.strictEqual(f.logout(a.refreshHandle).status, 'SIGNED_OUT');
+  assert.strictEqual(f.registry().sessions.length, 1);
+  f.state('HEALTHY');
+  assert.strictEqual(f.admin(a.adminSession).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.refresh(a.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.admin(b.adminSession).ok, true);
+  assert.strictEqual(f.refresh(b.refreshHandle).ok, true);
+});
+
+graphSessionCheck('GD01.3 key/password change, legacy bearer and flag rollback cannot bypass revocation', f => {
+  scriptProps.ADMIN_GRAPH_SESSION_ENABLED = 'false';
+  const legacy = f.call('verify_admin', {password: 'P0AdminPass!'});
+  assert.strictEqual(legacy.ok, true);
+  assert.strictEqual(f.call('start_admin_graph_session', {password: 'P0AdminPass!'}).error, 'ADMIN_GRAPH_SESSION_DISABLED');
+  scriptProps.ADMIN_GRAPH_SESSION_ENABLED = 'true';
+  assert.strictEqual(f.admin(legacy.adminSession).error, 'ADMIN_SESSION_REQUIRED');
+  const a = f.login();
+  scriptProps.ADMIN_PASSWORD_SALT = '00'.repeat(16);
+  assert.strictEqual(f.refresh(a.refreshHandle).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  assert.strictEqual(f.admin(a.adminSession).error, 'ADMIN_GRAPH_REAUTH_REQUIRED');
+  scriptProps.ADMIN_SESSION_SECRET = 'different-fixture-key';
+  assert.strictEqual(f.admin(a.adminSession).error, 'ADMIN_SESSION_REQUIRED');
+  scriptProps.ADMIN_GRAPH_SESSION_ENABLED = 'false';
+  assert.strictEqual(f.call('verify_admin', {password: 'P0AdminPass!'}).error, 'ADMIN_CLIENT_UPGRADE_REQUIRED');
+  assert.strictEqual(f.admin(legacy.adminSession).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  assert.strictEqual(f.logout(a.refreshHandle).status, 'SIGNED_OUT');
+  assert.strictEqual(f.registry().sessions.length, 0);
+  assert.strictEqual(f.admin(legacy.adminSession).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+});
+
+graphSessionCheck('GD01.3 registry corruption fails closed; cap does not silently evict valid sessions', f => {
+  const a = f.login();
+  const r = f.registry();
+  while (r.sessions.length < 32) r.sessions.push({id: crypto.randomUUID(),
+    digest: crypto.randomBytes(32).toString('hex'), createdAt: Date.now()});
+  scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1 = JSON.stringify(r);
+  assert.strictEqual(f.login().error, 'ADMIN_GRAPH_SESSION_LIMIT');
+  assert.strictEqual(f.admin(a.adminSession).ok, true);
+  assert.strictEqual(f.logout(a.refreshHandle).status, 'SIGNED_OUT');
+  assert.strictEqual(f.login().ok, true);
+  scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1 = '{broken';
+  assert.strictEqual(f.refresh(a.refreshHandle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  assert.strictEqual(f.login().error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  assert.strictEqual(f.logout(a.refreshHandle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  assert.strictEqual(scriptProps.ADMIN_GRAPH_SESSION_REGISTRY_V1, '{broken');
+});
+
+graphSessionCheck('GD01.3 ScriptLock covers admin authorization and mutation; no nested acquire', f => {
+  const a = f.login();
+  const orig = ctx.LockService.getScriptLock;
+  let held = false, acquires = 0, releases = 0;
+  try {
+    ctx.LockService.getScriptLock = () => ({
+      tryLock() { assert.strictEqual(held, false); held = true; acquires++; return true; },
+      releaseLock() { assert.strictEqual(held, true); held = false; releases++; }
+    });
+    const sheet = ss.sheets.VBQPPL_Nhap;
+    const origRange = sheet.getRange.bind(sheet);
+    sheet.getRange = (...args) => {
+      assert.strictEqual(held, true, 'Sheet operations must occur under the authorization lock');
+      return origRange(...args);
+    };
+    assert.strictEqual(f.admin(a.adminSession, 'update_record', {row_number: 2, updates: {'Tên văn bản': 'Fixture update'}}).ok, true);
+    assert.strictEqual(acquires, 1);
+    assert.strictEqual(releases, 1);
+    assert.strictEqual(held, false);
+    ctx.LockService.getScriptLock = () => ({tryLock: () => false, releaseLock() { throw Error('Unexpected release'); }});
+    assert.strictEqual(f.admin(a.adminSession, 'transfer_record', {row_number: 2}).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+    assert.strictEqual(f.refresh(a.refreshHandle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+    assert.strictEqual(f.logout(a.refreshHandle).error, 'ADMIN_GRAPH_TEMPORARILY_UNAVAILABLE');
+  } finally { ctx.LockService.getScriptLock = orig; }
+});
+
+graphSessionCheck('GD01.3 credential handler exceptions never expose raw error or create credential logs', f => {
+  const a = f.login();
+  const orig = ctx.PropertiesService.getScriptProperties;
+  const before = JSON.stringify(ss.sheets);
+  try {
+    ctx.PropertiesService.getScriptProperties = () => { throw Error('fixture-private ' + a.refreshHandle); };
+    const failure = f.refresh(a.refreshHandle);
+    assert.strictEqual(failure.ok, false);
+    assert.ok(!JSON.stringify(failure).includes(a.refreshHandle));
+    assert.ok(!JSON.stringify(failure).includes('fixture-private'));
+    assert.strictEqual(JSON.stringify(ss.sheets), before);
+  } finally { ctx.PropertiesService.getScriptProperties = orig; }
+  const clean = ctx.redactSensitiveData_({adminSession: a.adminSession, refreshHandle: a.refreshHandle,
+    refresh_handle: a.refreshHandle, admin_refresh_handle: a.refreshHandle, service_token: SERVICE_TOKEN});
+  for (const value of Object.values(clean)) assert.strictEqual(value, '[REDACTED]');
 });
 
 console.log('\n----------------------------------------');
