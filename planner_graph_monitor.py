@@ -32,6 +32,7 @@ GRAPH_MESSAGES = {
     "GRAPH_SERVER_ERROR": "Dịch vụ Microsoft Graph hoặc xác thực Microsoft đang gặp lỗi.",
     "PLAN_UNAVAILABLE": "Không xác minh được plan Planner đích trên Microsoft Graph.",
     "AUTH_PROVIDER_ERROR": "Không đọc được bộ lưu phiên hoặc cơ chế xác thực Microsoft Graph.",
+    "AUTH_UNVERIFIED": "Chưa xác minh được phiên Graph. Kiểm tra kết nối hoặc mở shortcut khôi phục nếu Microsoft yêu cầu đăng nhập.",
 }
 MESSAGES = {
     **GRAPH_MESSAGES,
@@ -79,7 +80,24 @@ def verify_interactive_graph(token: str, *, account: str = "") -> None:
 
 
 def probe_graph(*, interactive: bool = False) -> str:
+    from graph_admin_heartbeat import (HeartbeatError, heartbeat_enabled,
+                                       observation_guard, observe_primary)
+    if not heartbeat_enabled():
+        return _probe_graph_impl(interactive=interactive)
+    try:
+        with observation_guard(timeout=45 if interactive else 0):
+            status = _probe_graph_impl(interactive=interactive)
+            observe_primary(status)
+            return status
+    except FileBusyError:
+        return "SESSION_BUSY"
+    except (HeartbeatError, OSError):
+        return "AUTH_PROVIDER_ERROR"
+
+
+def _probe_graph_impl(*, interactive: bool = False) -> str:
     from get_token_browser import GraphTokenError, get_token, invalidate_cached_token
+    from graph_admin_heartbeat import heartbeat_enabled
 
     plan_id = os.getenv("PLANNER_PLAN_ID", "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]+", plan_id):
@@ -91,11 +109,22 @@ def probe_graph(*, interactive: bool = False) -> str:
             return "HEALTHY"
         token = get_token(headless=True, lock_timeout=0)
     except GraphTokenError as exc:
+        if interactive and exc.status == "SESSION_EXPIRED" and heartbeat_enabled():
+            return "AUTH_UNVERIFIED"
         if exc.status in GRAPH_MESSAGES or exc.status == "SESSION_BUSY":
             return exc.status
         return "AUTH_PROVIDER_ERROR"
 
-    status = read_plan(token, plan_id)
+    def verify_token(value):
+        if not heartbeat_enabled():
+            return read_plan(value, plan_id)
+        try:
+            verify_interactive_graph(value)  # exact /me identity AND exact plan
+            return "HEALTHY"
+        except GraphTokenError as exc:
+            return exc.status
+
+    status = verify_token(token)
     if status != "SESSION_EXPIRED":
         return status
     invalidate_cached_token(token)
@@ -103,9 +132,10 @@ def probe_graph(*, interactive: bool = False) -> str:
         refreshed = get_token(headless=True, lock_timeout=0, rejected_token=token)
     except GraphTokenError as exc:
         return exc.status if exc.status in GRAPH_MESSAGES or exc.status == "SESSION_BUSY" else "AUTH_PROVIDER_ERROR"
-    status = read_plan(refreshed, plan_id)
+    status = verify_token(refreshed)
     if status == "SESSION_EXPIRED":
         invalidate_cached_token(refreshed)
+        return "AUTH_UNVERIFIED"  # rejected access tokens are not proof of lost SSO
     return status
 
 
@@ -196,10 +226,14 @@ def check(port: int, secret: str, state_file: Path, *, check_only: bool) -> dict
 
     if check_only:
         return {"action": "check_only", "status": observed_status()}
+    from graph_admin_heartbeat import heartbeat_enabled, monitor_heartbeat
     with lock_runtime_file(state_file, timeout=0):
-        status = observed_status()
+        started_at_ms = time.time_ns() // 1_000_000
+        direct_status = probe_local(port, secret)
+        status = status_without_listener(port) if direct_status == "LOCAL_SERVER_DOWN" else direct_status
+        receipt = {"heartbeat": monitor_heartbeat(direct_status, started_at_ms)} if heartbeat_enabled() else {}
         if status == "SESSION_BUSY":
-            return {"action": "skip", "status": status}
+            return {"action": "skip", "status": status, **receipt}
         try:
             state = json.loads(state_file.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -208,18 +242,18 @@ def check(port: int, secret: str, state_file: Path, *, check_only: bool) -> dict
             raise ValueError("Invalid monitor state")
         previous = state.get("status")
         if previous == status:
-            return {"action": "unchanged", "status": status}
+            return {"action": "unchanged", "status": status, **receipt}
         # Claim the transition before submitting a toast to avoid duplicate delivery.
         replace_runtime_json(state_file, {"status": status, "changed_at": datetime.now(timezone.utc).isoformat()})
         if previous is None and status == "HEALTHY":
-            return {"action": "initialized", "status": status}
+            return {"action": "initialized", "status": status, **receipt}
         if status == "SESSION_EXPIRED":
             title = RECOVERY_TITLE
         elif status == "HEALTHY":
             title = "VBQPPL | Đã khôi phục kết nối Planner"
         else:
             title = "VBQPPL | Cảnh báo Planner"
-        return {"action": "notify", "status": status, "title": title, "body": MESSAGES[status]}
+        return {"action": "notify", "status": status, "title": title, "body": MESSAGES[status], **receipt}
 
 
 def main() -> int:

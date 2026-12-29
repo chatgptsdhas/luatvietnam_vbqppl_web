@@ -1,8 +1,8 @@
-"""GD01.2a: durable source epoch and authenticated heartbeat transport.
+"""GD01.2: durable Graph observations and authenticated heartbeat transport.
 
-No CLI, no automatic production publication. A future supervised probe integration
-must supply only fresh observations from real Graph verification, serialize probes
-with recording, and persist any confirmed expiry before interactive recovery.
+Opt-in on Windows. The scheduled monitor publishes before attempting a toast;
+token acquisition and Graph probes maintain the local source epoch independently
+of delivery. No standalone CLI or production configuration change.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ import os
 import re
 import time
 import uuid
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -24,12 +26,14 @@ PATH = "/graph-admin-heartbeat-v1"
 STATUSES = frozenset({
     "HEALTHY", "SESSION_EXPIRED", "PERMISSION_DENIED", "NETWORK_ERROR",
     "GRAPH_NO_RESPONSE", "RATE_LIMITED", "GRAPH_SERVER_ERROR", "PLAN_UNAVAILABLE",
-    "AUTH_PROVIDER_ERROR", "SESSION_BUSY", "LOCAL_SERVER_DOWN",
+    "AUTH_PROVIDER_ERROR", "AUTH_UNVERIFIED", "SESSION_BUSY", "LOCAL_SERVER_DOWN",
     "LOCAL_PROBE_UNAVAILABLE", "LOCAL_PROBE_ERROR", "LOCAL_PROBE_TIMEOUT",
 })
 OBS_KEYS = {"v", "sourceEpoch", "status", "observedAt"}
 MAX_AGE_MS = 300_000
 CLOCK_SKEW_MS = 60_000
+STATE_FILE = Path(__file__).resolve().parent / "logs" / "graph_admin_observation.json"
+_guard = threading.local()
 
 
 class HeartbeatError(RuntimeError):
@@ -54,7 +58,47 @@ def valid_observation(value):
     )
 
 
-def record_observation(path: Path, status: str, observed_at_ms: int) -> dict:
+def heartbeat_enabled() -> bool:
+    return os.getenv("GRAPH_ADMIN_HEARTBEAT_ENABLED", "").strip().lower() == "true"
+
+
+@contextmanager
+def observation_guard(*, timeout=0):
+    """Reentrant in one thread; exclusive across processes and other threads.
+
+    Acquire before the browser-session lock, also during publication.
+    """
+    if getattr(_guard, "active", False):
+        yield
+        return
+    with lock_runtime_file(STATE_FILE.with_suffix(".guard"), timeout=timeout):
+        _guard.active = True
+        try:
+            yield
+        finally:
+            _guard.active = False
+
+
+def read_local_state(path: Path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise HeartbeatError("GRAPH_ADMIN_STATE_UNAVAILABLE") from None
+    if not isinstance(value, dict) or set(value) != OBS_KEYS | {"expired"}:
+        raise HeartbeatError("GRAPH_ADMIN_STATE_INVALID")
+    observation = {key: value[key] for key in OBS_KEYS}
+    if (
+        not valid_observation(observation) or type(value["expired"]) is not bool
+        or (value["status"] == "HEALTHY" and value["expired"])
+        or (value["status"] == "SESSION_EXPIRED" and not value["expired"])
+    ):
+        raise HeartbeatError("GRAPH_ADMIN_STATE_INVALID")
+    return value
+
+
+def record_observation(path: Path, status: str, observed_at_ms: int, *, replace_session=False) -> dict:
     """Persist the source epoch BEFORE attempting delivery.
 
     Caller must serialize the underlying observations and record only their actual
@@ -65,29 +109,14 @@ def record_observation(path: Path, status: str, observed_at_ms: int) -> dict:
         raise HeartbeatError("GRAPH_ADMIN_REPORT_INVALID")
     try:
         with lock_runtime_file(path, timeout=2):
-            previous = None
-            try:
-                previous = json.loads(path.read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                pass
-            if previous is not None:
-                if not isinstance(previous, dict) or set(previous) != OBS_KEYS | {"expired"}:
-                    raise HeartbeatError("GRAPH_ADMIN_STATE_INVALID")
-                old = {key: previous[key] for key in OBS_KEYS}
-                if (
-                    not valid_observation(old) or type(previous["expired"]) is not bool
-                    or (old["status"] == "HEALTHY" and previous["expired"])
-                    or (old["status"] == "SESSION_EXPIRED" and not previous["expired"])
-                ):
-                    raise HeartbeatError("GRAPH_ADMIN_STATE_INVALID")
-            elif path.exists():
-                # A persisted JSON null is corrupt, not an absent file.
-                raise HeartbeatError("GRAPH_ADMIN_STATE_INVALID")
-
+            previous = read_local_state(path)
             expired_before = bool(previous and previous["expired"])
-            epoch = str(uuid.uuid4()) if (
-                previous is None or (status == "SESSION_EXPIRED" and not expired_before)
-            ) else previous["sourceEpoch"]
+            # A verified attended login replaces the credential context. If an
+            # expiry already rotated the epoch, retain its revocation marker.
+            rotate = previous is None or (
+                not expired_before and (status == "SESSION_EXPIRED" or replace_session)
+            )
+            epoch = str(uuid.uuid4()) if rotate else previous["sourceEpoch"]
             observation = {"v": 1, "sourceEpoch": epoch, "status": status, "observedAt": observed_at_ms}
             if not valid_observation(observation):
                 raise HeartbeatError("GRAPH_ADMIN_REPORT_INVALID")
@@ -165,3 +194,40 @@ def publish_observation(observation: dict, *, http=requests, now_ms=None) -> dic
         return {"status": ack["status"], "observedAt": ack["observedAt"], "applied": ack["applied"]}
     except (requests.RequestException, ValueError, TypeError):
         raise HeartbeatError("GRAPH_ADMIN_DELIVERY_FAILED") from None
+
+
+def observe_primary(status: str, *, replace_session=False) -> dict:
+    """Call only under observation_guard; never re-stamp old receipts."""
+    now = time.time_ns() // 1_000_000
+    previous = read_local_state(STATE_FILE)
+    if previous and now == previous["observedAt"]:
+        now += 1  # tie-break two genuine observations in the same millisecond
+    return record_observation(STATE_FILE, status, now, replace_session=replace_session)
+
+
+def monitor_heartbeat(probe_status: str, started_at_ms: int) -> str:
+    """Send a fresh observation, not a cached toast/startup receipt.
+
+    An upgraded signed loopback probe (or a newer worker probe) writes the
+    actual verified observation. A legacy server's HEALTHY alone is insufficient.
+    The source epoch survives lost delivery and later recovery.
+    """
+    if not heartbeat_enabled():
+        return "DISABLED"
+    try:
+        with observation_guard(timeout=0):
+            current = read_local_state(STATE_FILE)
+            if current is not None and current["observedAt"] >= started_at_ms:
+                observation = {key: current[key] for key in OBS_KEYS}
+            else:
+                status = probe_status if probe_status in {
+                    "LOCAL_SERVER_DOWN", "LOCAL_PROBE_UNAVAILABLE", "LOCAL_PROBE_ERROR",
+                    "LOCAL_PROBE_TIMEOUT", "SESSION_BUSY"
+                } else "AUTH_UNVERIFIED"
+                observation = observe_primary(status)
+            ack = publish_observation(observation)
+            return "ACKNOWLEDGED" if ack["applied"] else "DUPLICATE_ACKNOWLEDGED"
+    except TimeoutError:
+        return "DEFERRED_BUSY"
+    except (HeartbeatError, OSError, ValueError):
+        return "DELIVERY_UNVERIFIED"

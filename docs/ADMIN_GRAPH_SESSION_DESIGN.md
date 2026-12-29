@@ -1,6 +1,6 @@
 # GD0 / GD01 — Phiên quản trị WebApp theo vòng đời Microsoft Graph
 
-Trạng thái: ứng viên phát triển, GD01.2a (receiver + transport fixtures). **Không merge/deploy production.**
+Trạng thái: ứng viên phát triển, GD01.2b (normalization + supervised monitor heartbeat). **Không merge/deploy production.**
 Mốc nguồn: `9067090f383d96d5f769f65016212ece39f59d2a` (PR #26). Apps Script v88 và Vercel/Windows cần xác nhận trên máy vận hành; không coi số phiên bản/HTTP health là bằng chứng Graph đang hoạt động.
 
 ## Phạm vi
@@ -39,13 +39,14 @@ Kiểm thử độc lập: `node tests/test_graph_admin_policy.js`.
 - `graph_admin_heartbeat.py` cung cấp hàm ghi epoch nguyên tử và gửi report; không có CLI hoặc tự gọi mạng. Lượt gửi chỉ POST một lần, theo redirect GET HTTPS ContentService đã kiểm tra host, không log thông tin xác thực. Báo cáo trùng idempotent; observation cũ hoặc xung đột bị từ chối; không dùng `changed_at` làm freshness.
 - CI chạy fixture Node và Python. Chỉ gọi bằng dữ liệu giả trên checkout thử; chưa gắn vào Windows monitor/server.
 
-### GD01.2b: nguồn quan sát và tích hợp (chưa thực hiện)
+### GD01.2b: nguồn quan sát và tích hợp (ứng viên, chưa deploy)
 
-**Điểm chặn trước khi tích hợp:** `get_token_browser.py` hiện có nhánh trả `SESSION_EXPIRED` khi không bắt được token sau silent browser probe, kể cả khi không có bằng chứng rõ ràng Microsoft yêu cầu xác thực lại. Phải phân biệt tình huống không xác minh được với hết phiên thực sự; không để một lần timeout hoặc trang Graph Explorer tải chậm thu hồi phiên quản trị. Cần bảo đảm mọi đường recovery ghi nhận epoch hết phiên trước khi phục hồi và đồng bộ probe/epoch qua lock, kể cả lúc mất kết nối. Không gắn trực tiếp file toast monitor vào heartbeat.
-
-- Thêm service-only action nhận báo cáo. Yêu cầu public token + service token + HMAC với domain riêng, schema allowlist, timestamp, chống replay, ScriptLock và lưu server-side. Vercel từ chối mọi action báo cáo dịch vụ.
-- Publisher chỉ gửi từ probe Graph thực tế (same-process signed probe, startup probe có bằng chứng mới). Không dùng state file "changed_at" của monitor làm heartbeat, không đổi timestamp của startup receipt cũ. Serialize kết quả probe và cập nhật sourceEpoch, giữ bằng chứng hết phiên trước khi recovery; chỉ HEALTHY mới được xác minh mới có thể cập nhật trạng thái khỏe. Không gửi Graph access token. --check-only không đổi trạng thái.
-- Phân loại SESSION_EXPIRED chỉ khi cần xác thực lại sau silent recovery; timeout/mất mạng/thiếu quyền là trạng thái riêng. Kiểm tra đúng tài khoản/plan. Trạng thái không rõ/stale fail closed cho ghi nhưng không logout.
+- `AUTH_UNVERIFIED` tách khỏi `SESSION_EXPIRED`: không bắt được token, Graph Explorer tải chậm, access token thứ hai bị HTTP 401 hoặc lỗi tương tác/consent chưa đủ căn cứ thu hồi. Chỉ phân loại hết phiên khi thiếu credential đã lưu hoặc có bằng chứng Microsoft yêu cầu đăng nhập (AADSTS50058/login_required, AADSTS50173 hoặc AADSTS70043/invalid_grant, mật khẩu hết hạn AADSTS50055, form credential rõ ràng trên trang đăng nhập Microsoft). Refresh token SPA hết tuổi riêng lẻ (700084) chưa chắc hết SSO. [Microsoft Entra error codes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes).
+- Khi cờ `GRAPH_ADMIN_HEARTBEAT_ENABLED=true` trên Windows, probe HEALTHY xác minh /me đúng tài khoản và đọc đúng plan. Primary account, startup, worker, monitor và luồng đăng nhập lại dùng khóa chung trước khóa browser session. Ghi epoch bền vững trước khi thay credential. Đăng nhập tương tác thành công thay credential context cũng đổi epoch nếu chưa ghi nhận expiry; đây là một lần đặt lại phiên do người vận hành chủ động. Không tác động account gửi thông báo khác.
+- Monitor gửi heartbeat mỗi lượt (kể cả unchanged) trước BurntToast. Thời gian là observation thật, không phải changed_at. Mất listener gửi LOCAL_SERVER_DOWN hoặc lỗi tương ứng; startup receipt cũ chỉ dùng cho thông báo. Không cấp HEALTHY từ server legacy không ghi journal mới. Epoch hết phiên offline tồn tại qua restart và được gửi khi có observation mới.
+- `--check-only` không gửi heartbeat, không ghi trạng thái toast. Khi cờ bật, signed probe ở server vẫn ghi nhận quan sát an ninh bền vững để không mất expiry trước recovery.
+- Mất mạng/ACK không xác minh thì không giả định cập nhật thành công. Busy defer. Cả cờ Windows và Apps Script mặc định false; chưa thay đổi admin authorization P0.
+- Cần nghiệm thu timeout/cạnh tranh khóa Windows. Heartbeat có timeout kết nối/đọc, nhưng chưa chứng minh toàn tác vụ luôn kết thúc dưới 3 phút. Không đổi Scheduled Task hoặc mở port production trong nhánh này.
 
 ## GD01.3 — quản lý phiên (chưa thực hiện)
 

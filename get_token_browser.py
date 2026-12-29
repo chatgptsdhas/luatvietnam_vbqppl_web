@@ -161,6 +161,41 @@ def _browser_http_error(status: int) -> str:
     return ""
 
 
+def _provider_auth_error(response) -> str:
+    """Structured Entra evidence only. Generic interaction/consent, a SPA
+    refresh-token lifetime failure, and missing tokens do not prove lost SSO."""
+    http_error = _browser_http_error(response.status)
+    if http_error:
+        return http_error
+    if response.status not in (400, 401):
+        return ""
+    try:
+        data = response.json()
+    except (ValueError, PlaywrightError):
+        return "AUTH_UNVERIFIED"
+    if not isinstance(data, dict):
+        return "AUTH_UNVERIFIED"
+    codes = data.get("error_codes")
+    codes = {c for c in codes if type(c) is int} if isinstance(codes, list) else set()
+    if data.get("error") == "login_required" and 50058 in codes:
+        return "SESSION_EXPIRED"
+    if data.get("error") == "invalid_grant" and codes.intersection({50055, 50173, 70043}):
+        return "SESSION_EXPIRED"
+    return "AUTH_UNVERIFIED"
+
+
+def _explicit_microsoft_signin(page) -> bool:
+    try:
+        url = urlsplit(page.url)
+        if url.scheme != "https" or url.hostname != "login.microsoftonline.com":
+            return False
+        return any(page.locator(selector).first.is_visible() for selector in (
+            'input[name="loginfmt"]', 'input[name="passwd"]'
+        ))
+    except (TypeError, ValueError, PlaywrightError):
+        return False
+
+
 def _await_verified_token(page, captured: list[str], validate, deadline: float) -> str:
     checked: set[str] = set()
     rejected = None
@@ -231,7 +266,14 @@ def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: 
                 url = urlsplit(response.url)
                 if (url.scheme == "https" and url.netloc.lower() == "login.microsoftonline.com"
                         and url.path.endswith("/token")):
-                    auth_problem = _browser_http_error(response.status) or auth_problem
+                    problem = _provider_auth_error(response)
+                    # Temporary service errors take precedence over an earlier
+                    # auth challenge until a usable token is captured.
+                    if problem and (
+                        not auth_problem or problem not in {"SESSION_EXPIRED", "AUTH_UNVERIFIED"}
+                        or (problem == "SESSION_EXPIRED" and auth_problem == "AUTH_UNVERIFIED")
+                    ):
+                        auth_problem = problem
 
             def on_auth_request_failed(request):
                 nonlocal auth_problem
@@ -272,18 +314,44 @@ def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: 
             if token:
                 storage_options = {"indexed_db": True} if "indexed_db" in signature(context.storage_state).parameters else {}
                 return token, context.storage_state(**storage_options)
-            if auth_problem:
-                raise GraphTokenError(auth_problem)
             if navigation_failed:
                 raise GraphTokenError("NETWORK_ERROR")
-            raise GraphSessionExpired()
+            if auth_problem and auth_problem not in {"SESSION_EXPIRED", "AUTH_UNVERIFIED"}:
+                raise GraphTokenError(auth_problem)
+            if headless and (auth_problem == "SESSION_EXPIRED" or _explicit_microsoft_signin(page)):
+                raise GraphSessionExpired()
+            raise GraphTokenError("AUTH_UNVERIFIED")
         finally:
             browser.close()
 
 
 def get_token(login_hint: str = "", *, headless: bool = True, lock_timeout: float = 40,
               force_login: bool = False, validate=None, rejected_token: str = "") -> str:
-    """Use the actual session and process cache. Only the login CLI opts into UI."""
+    """Serialize primary-account credential changes with GD01 observations."""
+    from graph_admin_heartbeat import (HeartbeatError, heartbeat_enabled, observation_guard,
+                                       observe_primary)
+    options = dict(headless=headless, lock_timeout=lock_timeout, force_login=force_login,
+                   validate=validate, rejected_token=rejected_token)
+    primary = not login_hint or login_hint.strip().casefold() == RUN_AS_EMAIL.strip().casefold()
+    if not heartbeat_enabled() or not primary:
+        return _get_token_impl(login_hint, **options)
+    try:
+        with observation_guard(timeout=lock_timeout if headless else max(lock_timeout, 45)):
+            try:
+                return _get_token_impl(login_hint, **options)
+            except GraphSessionExpired:
+                if headless:
+                    observe_primary("SESSION_EXPIRED")
+                raise
+    except FileBusyError:
+        raise GraphTokenError("SESSION_BUSY") from None
+    except (HeartbeatError, OSError):
+        raise GraphTokenError("AUTH_PROVIDER_ERROR") from None
+
+
+def _get_token_impl(login_hint: str = "", *, headless: bool = True, lock_timeout: float = 40,
+                    force_login: bool = False, validate=None, rejected_token: str = "") -> str:
+    """Original credential acquisition; caller controls the GD01 outer guard."""
     if force_login and headless:
         raise ValueError("Interactive mode is required for explicit login")
     if not headless and validate is None:
@@ -312,6 +380,13 @@ def get_token(login_hint: str = "", *, headless: bool = True, lock_timeout: floa
                 token, refreshed_state = _refresh_in_browser(
                     None if force_login else state, headless=False, display_account=display_account, validate=validate,
                 )
+            if not headless:
+                from graph_admin_heartbeat import heartbeat_enabled, observe_primary
+                primary = not login_hint or login_hint.strip().casefold() == RUN_AS_EMAIL.strip().casefold()
+                if heartbeat_enabled() and primary:
+                    # Save the replacement epoch before changing credentials,
+                    # even if Google is offline. A probe will confirm HEALTHY.
+                    observe_primary("SESSION_BUSY", replace_session=True)
             if refreshed_state != state:
                 replace_runtime_json(path, refreshed_state)
             revision = _session_revision(path)
