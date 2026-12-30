@@ -15,6 +15,7 @@ import base64
 from inspect import signature
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -42,6 +43,12 @@ from playwright.sync_api import sync_playwright
 load_dotenv()
 
 GRAPH_EXPLORER_URL = "https://developer.microsoft.com/en-us/graph/graph-explorer"
+# Fixed, read-only query for the opt-in desktop restoration path.
+GRAPH_EXPLORER_ME_URL = (
+    GRAPH_EXPLORER_URL + "?request=me&method=GET&version=v1.0"
+    "&GraphUrl=https%3A%2F%2Fgraph.microsoft.com"
+)
+HEADED_RESTORE_WAIT_SECONDS = 35
 BROWSER_SESSION_PATH = Path(os.getenv("BROWSER_SESSION_PATH", "config/browser_session.json"))
 RUN_AS_EMAIL = os.getenv("PLANNER_RUN_AS_EMAIL", "legal@has.edu.vn")
 BROWSER_HEADLESS = os.getenv("BROWSER_HEADLESS", "true").strip().lower() not in {"0", "false", "no", "off"}
@@ -220,28 +227,84 @@ def _await_verified_token(page, captured: list[str], validate, deadline: float) 
     return ""
 
 
+def _automatic_browser_mode(login_hint: str) -> str:
+    """Opt in for the primary Planner account only; other accounts stay headless."""
+    if login_hint and login_hint.strip().casefold() != RUN_AS_EMAIL.strip().casefold():
+        return "headless"
+    mode = os.getenv("PLANNER_GRAPH_AUTO_BROWSER_MODE", "headless").strip().lower()
+    if mode not in {"headless", "headed_auto"}:
+        raise GraphTokenError("AUTH_PROVIDER_ERROR")
+    return mode
+
+
+def _verify_automatic_restore(token: str) -> None:
+    from planner_graph_monitor import verify_interactive_graph
+
+    try:
+        verify_interactive_graph(token)
+    except GraphTokenError as exc:
+        # A rejected access token is not evidence of a lost Microsoft SSO session.
+        if exc.status == "SESSION_EXPIRED":
+            raise GraphTokenError("AUTH_UNVERIFIED") from None
+        raise
+
+
+def _trigger_read_only_query(page, deadline: float) -> None:
+    """Allow the restored account to initialize, then run the fixed GET /me."""
+    def on_explorer():
+        url = urlsplit(page.url)
+        return url.scheme == "https" and url.netloc.lower() == "developer.microsoft.com"
+
+    if not on_explorer() or time.monotonic() >= deadline:
+        return
+    page.wait_for_timeout(max(1, min(5000, int((deadline - time.monotonic()) * 1000))))
+    if not on_explorer() or time.monotonic() >= deadline:
+        return
+    try:
+        page.get_by_role("button", name=re.compile("^Run query$", re.I)).click(
+            timeout=max(1, min(10000, int((deadline - time.monotonic()) * 1000)))
+        )
+    except PlaywrightTimeoutError:
+        # UI change or slow startup is unverified, never an expiry signal.
+        pass
+
+
 def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: str,
-                        validate=None, rejected_token: str = "") -> tuple[str, dict]:
+                        validate=None, rejected_token: str = "",
+                        automatic_headed: bool = False) -> tuple[str, dict]:
+    # "headless" denotes the existing unattended auth contract. The opt-in mode
+    # may show a browser, but is NOT the attended login path (no fresh login,
+    # no credential input, no session replacement/epoch rotation).
+    if automatic_headed and (not headless or state is None or validate is None):
+        raise GraphTokenError("AUTH_UNVERIFIED")
     captured: list[str] = []
     auth_problem = ""
     navigation_failed = False
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=headless)
+        browser = playwright.chromium.launch(headless=headless and not automatic_headed)
         try:
-            context = browser.new_context(storage_state=state)
+            options = {"service_workers": "block"} if automatic_headed else {}
+            context = browser.new_context(storage_state=state, **options)
             page = context.new_page()
             interactive_deadline = time.monotonic() + INTERACTIVE_LOGIN_TIMEOUT_SECONDS
+            restore_deadline = time.monotonic() + HEADED_RESTORE_WAIT_SECONDS
 
             def offer(token):
                 if (isinstance(token, str) and token != rejected_token
                         and token not in captured and _token_has_min_lifetime(token)):
+                    if automatic_headed and str(_decode_jwt_payload(token).get("aud")).rstrip("/") not in GRAPH_AUDIENCES:
+                        return
                     captured.append(token)
 
             def on_request(request):
                 url = urlsplit(request.url)
-                if (headless or request.method == "GET") and url.scheme == "https" and url.netloc.lower() == "graph.microsoft.com":
-                    auth = request.headers.get("authorization", "")
+                if ((headless and not automatic_headed) or request.method == "GET") and url.scheme == "https" and url.netloc.lower() == "graph.microsoft.com":
+                    try:
+                        auth = ((request.header_value("authorization") or "") if automatic_headed
+                                else request.headers.get("authorization", ""))
+                    except PlaywrightError:
+                        return
                     if auth.startswith("Bearer "):
                         offer(auth[7:])
 
@@ -286,13 +349,17 @@ def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: 
             context.on("response", on_auth_response)
             context.on("requestfailed", on_auth_request_failed)
             context.on("requestfinished", on_token_request_finished)
-            if not headless:
+            if not headless or automatic_headed:
                 context.route("https://graph.microsoft.com/**", lambda route: (
                     route.continue_() if route.request.method in {"GET", "OPTIONS"} else route.abort()))
+            if not headless:
                 print(f"Đăng nhập Graph Explorer bằng {display_account} và hoàn tất MFA nếu được yêu cầu; hệ thống tự kiểm tra Graph.")
             try:
-                response = page.goto(GRAPH_EXPLORER_URL, wait_until="networkidle" if headless else "domcontentloaded",
-                                     timeout=30000)
+                response = page.goto(
+                    GRAPH_EXPLORER_ME_URL if automatic_headed else GRAPH_EXPLORER_URL,
+                    wait_until="networkidle" if headless and not automatic_headed else "domcontentloaded",
+                    timeout=20000 if automatic_headed else 30000,
+                )
                 if response and response.status >= 400:
                     raise GraphTokenError(_browser_http_error(response.status) or "AUTH_PROVIDER_ERROR")
             except PlaywrightTimeoutError:
@@ -304,7 +371,13 @@ def _refresh_in_browser(state: dict | None, *, headless: bool, display_account: 
                     raise GraphTokenError("NETWORK_ERROR") from None
                 raise
 
-            if headless:
+            if automatic_headed:
+                if not captured:
+                    _trigger_read_only_query(page, restore_deadline)
+                # Only a token verified for the configured account and plan can
+                # be returned or cause storage_state to be persisted.
+                token = _await_verified_token(page, captured, validate, restore_deadline)
+            elif headless:
                 page.wait_for_timeout(3000)
                 if not captured and urlsplit(page.url).netloc.lower() == "developer.microsoft.com":
                     offer(_read_token_from_localstorage(page))
@@ -357,6 +430,7 @@ def _get_token_impl(login_hint: str = "", *, headless: bool = True, lock_timeout
     if not headless and validate is None:
         raise ValueError("Interactive login requires an account and plan verification callback")
     path = _get_session_path(login_hint).resolve()
+    automatic_headed = headless and _automatic_browser_mode(login_hint) == "headed_auto"
     try:
         token = "" if force_login else _cached_token(path)
         if token and token != rejected_token:
@@ -373,6 +447,8 @@ def _get_token_impl(login_hint: str = "", *, headless: bool = True, lock_timeout
             display_account = login_hint.strip() or RUN_AS_EMAIL
             if headless:
                 options = {"rejected_token": rejected_token} if rejected_token else {}
+                if automatic_headed:
+                    options.update(automatic_headed=True, validate=_verify_automatic_restore)
                 token, refreshed_state = _refresh_in_browser(state, headless=True, display_account=display_account, **options)
                 if validate is not None:
                     validate(token)
